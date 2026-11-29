@@ -31,6 +31,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import vision_analyzer
 import controller_client as controller
 import apk_manifest
+import device_requirements
 import plugin_client
 
 
@@ -230,8 +231,14 @@ def _update_root_device(device_id, **changes):
 
 
 def initialize_multi_device_run(devices, ios_placeholder=False, branch=None,
-                                ios_devices=None, build_failed=None):
-    """Create the aggregate metadata read by the device-aware run viewer."""
+                                ios_devices=None, build_failed=None, device_tests=None,
+                                extra_devices=None):
+    """Create the aggregate metadata read by the device-aware run viewer.
+
+    device_tests {controller id: [test names]} records which tests each
+    device runs (its DEVICE-line matches plus UNAVAILABLE ones), so the run
+    page lists a device only under its own tests. extra_devices are more
+    entries as they are (e.g. the stand-in when no device matched)."""
     # The Android device name is filled in by save_run_metadata() once the
     # device is connected (reported by the Mobile Controller) — it is not known
     # at run-init time.
@@ -268,6 +275,13 @@ def initialize_multi_device_run(devices, ios_placeholder=False, branch=None,
             "total": 0,
             **entry,
         })
+    for entry in extra_devices or []:
+        entries.append({"status": "pending", "passed": 0, "failed": 0, "total": 0, **entry})
+    if device_tests is not None:
+        for entry in entries:
+            key = (entry.get("serial") or "").removeprefix("ios:")
+            if key in device_tests:
+                entry["tests"] = list(device_tests[key])
     if ios_placeholder:
         entries.append({
             "id": "ios_placeholder",
@@ -336,12 +350,48 @@ def mark_multi_device_failed(device_id, message):
 CONSOLE_LOG = "console"  # result "log" value: the run's console log
 
 
-def record_setup_failure(test_files, device_id, message, log_file=None):
+def _write_unavailable_test(index, tf, message, log=CONSOLE_LOG, reason="Not run: setup failed"):
+    """Write an UNAVAILABLE result for one test (nothing ran) into the
+    current device's results dir; returns its pending_tests.json entry."""
+    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+    steps = parse_test_file(tf)
+    name = test_name_of(tf)
+    results = [{"step": st, "status": "SKIPPED", "reason": reason} for st in steps]
+    with open(RESULTS_DIR / f"{name}_result.json", "w") as f:
+        json.dump({
+            "test": name,
+            "label": test_label(tf),
+            "case": test_case_of(tf),
+            "status": "UNAVAILABLE",
+            "error": message,
+            "log": log,
+            "steps": results,
+            "screenshots": [],
+            "video": None,
+            "timestamp": time.strftime('%Y-%m-%d %H:%M:%S'),
+        }, f, indent=2)
+    return {
+        "name": name,
+        "label": test_label(tf),
+        "case": test_case_of(tf),
+        "order": index,
+        "steps": [{k: st[k] for k in ('line', 'command', 'args', 'raw', 'block', 'error', 'platform') if k in st}
+                  for st in steps],
+        "step_statuses": ["skipped"] * len(steps),
+        "status": "unavailable",
+        "reason": message,
+    }
+
+
+def record_setup_failure(test_files, device_id, message, log_file=None, unavailable=None):
     """Nothing could run on this device because setup failed: its app didn't
     build (e.g. signing), it is locked, or the app didn't install. Record every
     test as UNAVAILABLE with the reason and a log to look at, and mark the
     device unavailable. `log_file` is a build log to keep with the device; by
-    default the run's console log is the log. Returns the number of tests."""
+    default the run's console log is the log. `message` is one reason for
+    every test, or a {test file: reason} dict; `unavailable` {test file:
+    reason} keeps the reason of tests already UNAVAILABLE for their DEVICE
+    lines. Returns the number of tests."""
     activate_device_output(device_id)
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     log = CONSOLE_LOG
@@ -349,35 +399,12 @@ def record_setup_failure(test_files, device_id, message, log_file=None):
         dest = LOGS_DIR / "setup_log.txt"
         shutil.copyfile(str(log_file), dest)
         log = os.path.relpath(dest, RUN_ROOT)
-    pending_tests = []
-    for i, tf in enumerate(test_files):
-        steps = parse_test_file(tf)
-        name = test_name_of(tf)
-        results = [{"step": st, "status": "SKIPPED", "reason": "Not run: setup failed"} for st in steps]
-        with open(RESULTS_DIR / f"{name}_result.json", "w") as f:
-            json.dump({
-                "test": name,
-                "label": test_label(tf),
-                "case": test_case_of(tf),
-                "status": "UNAVAILABLE",
-                "error": message,
-                "log": log,
-                "steps": results,
-                "screenshots": [],
-                "video": None,
-                "timestamp": time.strftime('%Y-%m-%d %H:%M:%S'),
-            }, f, indent=2)
-        pending_tests.append({
-            "name": name,
-            "label": test_label(tf),
-            "case": test_case_of(tf),
-            "order": i,
-            "steps": [{k: st[k] for k in ('line', 'command', 'args', 'raw', 'block', 'error', 'platform') if k in st}
-                      for st in steps],
-            "step_statuses": ["skipped"] * len(steps),
-            "status": "unavailable",
-            "reason": message,
-        })
+    reasons = message if isinstance(message, dict) else {}
+    if reasons:
+        message = "; ".join(dict.fromkeys(reasons.values()))
+    reasons = {**reasons, **(unavailable or {})}
+    pending_tests = [_write_unavailable_test(i, tf, reasons.get(tf, message), log)
+                     for i, tf in enumerate(test_files)]
     with open(PROJECT_ROOT / "pending_tests.json", "w") as f:
         json.dump({"phase": "unavailable", "message": message, "tests": pending_tests}, f, indent=2)
     total = len(test_files)
@@ -385,6 +412,49 @@ def record_setup_failure(test_files, device_id, message, log_file=None):
                         unavailable=total, total=total, completed=_ts(), error=message, log=log)
     print(f"  [{_ts()}] {device_id}: {total} test(s) UNAVAILABLE: {message}")
     return total
+
+
+def instruction_device_lines(test_dir):
+    """Raw DEVICE values of a test folder's INSTRUCTION.txt, in file order
+    ([] when the file or the line is missing)."""
+    try:
+        with open(os.path.join(str(test_dir), "INSTRUCTION.txt")) as f:
+            return parse_instruction_options(f.read())[0]['device']
+    except OSError:
+        return []
+
+
+def plan_device_tests(test_files, devices, friendly=None):
+    """Which device runs which test, from each case's DEVICE lines.
+
+    `devices` are the run's devices (Mobile Controller entries, including
+    those of a platform whose app didn't build). Returns (per_device,
+    unavailable): per_device {device id: [test files it runs]}, in run order;
+    unavailable {test file: reason} for the tests of a case that has no or a
+    malformed DEVICE line, or a line the run's devices can't meet (a named
+    device missing, or no device of that platform and kind). Those tests run
+    nowhere and are UNAVAILABLE."""
+    per_device = {d["id"]: [] for d in devices}
+    unavailable = {}
+    plans = {}
+    for tf in test_files:
+        folder = str(Path(tf).parent)
+        if folder not in plans:
+            values = instruction_device_lines(folder)
+            problems = device_requirements.case_problems(
+                values, devices, friendly, where=device_requirements.IN_RUN)
+            reqs, _ = device_requirements.parse_device_lines(values)
+            plans[folder] = (reqs, "; ".join(
+                ("DEVICE " + device_requirements.describe("", p)) if p["line"] else p["reason"]
+                for p in problems))
+        reqs, problem = plans[folder]
+        if problem:
+            unavailable[tf] = problem
+            continue
+        for d in devices:
+            if any(device_requirements.device_matches(r, d, friendly) for r in reqs):
+                per_device[d["id"]].append(tf)
+    return per_device, unavailable
 
 
 def activate_device_output(device_id):
@@ -832,7 +902,7 @@ def discover_tests_in_folder(folder_path):
     return test_files
 
 
-INSTRUCTION_HEADER_KEYS = ('mode', 'clear_data', 'reinstall_app')
+INSTRUCTION_HEADER_KEYS = ('mode', 'clear_data', 'reinstall_app', 'device')
 
 
 def parse_instruction_options(content):
@@ -856,9 +926,13 @@ def parse_instruction_options(content):
       installed. ``true`` starts that case from a reinstalled app (uninstall +
       install the run's bundle), the way to get a clean state (accepted EULA,
       fresh onboarding) on iOS; works on Android too.
+    - ``DEVICE: <ios|android>, <physical|virtual> [= <device>, ...]``
+      (required, one or more lines): the devices the case runs on. Kept
+      raw, in file order; device_requirements parses and matches them
+      (see case_device_plan).
 
-    Returns ``({'mode': ..., 'clear_data': ..., 'reinstall_app': ...},
-    steps_content)``.
+    Returns ``({'mode': ..., 'clear_data': ..., 'reinstall_app': ...,
+    'device': [raw values]}, steps_content)``.
     """
     options, body, _ = _parse_instruction_header_keys(content)
     return options, body
@@ -867,7 +941,7 @@ def parse_instruction_options(content):
 def _parse_instruction_header_keys(content):
     """parse_instruction_options plus the set of header keys the file sets."""
     options = {'mode': 'everytime', 'clear_data': 'everytime',
-               'reinstall_app': False}
+               'reinstall_app': False, 'device': []}
     keys = set()
     body = []
     in_header = True
@@ -881,6 +955,9 @@ def _parse_instruction_header_keys(content):
             key = key.strip().lower()
             if sep and key in INSTRUCTION_HEADER_KEYS:
                 keys.add(key)
+                if key == 'device':
+                    options['device'].append(value.strip())
+                    continue
                 value = value.strip().lower()
                 if key == 'mode':
                     options['mode'] = 'once' if 'once' in value else 'everytime'
@@ -2601,7 +2678,8 @@ def save_run_metadata(apk_version=None, apk_package=None, apk_path=None,
     print(f"  [{_ts()}] Run metadata saved: {meta_path}")
 
 
-def update_run_metadata(status='completed', passed=0, failed=0, total=0, device_id=None, cancelled=0):
+def update_run_metadata(status='completed', passed=0, failed=0, total=0, device_id=None, cancelled=0,
+                        unavailable=0):
     """Update run metadata with final results."""
     meta_path = OUTPUTS_DIR.parent / "run_metadata.json"
     if not meta_path.exists():
@@ -2613,6 +2691,7 @@ def update_run_metadata(status='completed', passed=0, failed=0, total=0, device_
         meta['passed'] = passed
         meta['failed'] = failed
         meta['cancelled'] = cancelled
+        meta['unavailable'] = unavailable
         meta['total'] = total
         meta['completed'] = _ts()
         with open(meta_path, 'w') as f:
@@ -2624,6 +2703,7 @@ def update_run_metadata(status='completed', passed=0, failed=0, total=0, device_
                 passed=passed,
                 failed=failed,
                 cancelled=cancelled,
+                unavailable=unavailable,
                 total=total,
                 completed=meta["completed"],
             )
@@ -2678,9 +2758,15 @@ def mark_run_interrupted(reason):
     print(f"  [{_ts()}] Run marked INTERRUPTED: {reason}")
 
 
-def _run_device_tests(test_files, apk_version, apk_package, apk_path, args, pending_file, test_files_list, device_label):
-    """Run the test suite for a single device. Returns (passed, failed, all_success)."""
+def _run_device_tests(test_files, apk_version, apk_package, apk_path, args, pending_file, test_files_list, device_label,
+                      unavailable=None):
+    """Run the test suite for a single device. Returns (passed, failed, all_success).
+
+    `unavailable` maps test files that must not run to their reason (a case
+    whose DEVICE lines the run can't meet): they are recorded UNAVAILABLE in
+    their place, fail the device, and never cancel the tests after them."""
     global _app_path_under_test
+    unavailable = {tf: msg for tf, msg in (unavailable or {}).items() if tf in test_files}
     set_app_under_test(apk_package)
     _app_path_under_test = apk_path
     if device_label:
@@ -2709,6 +2795,10 @@ def _run_device_tests(test_files, apk_version, apk_package, apk_path, args, pend
     # Build and write pending_tests.json before running any tests
     pending_tests = []
     for i, tf in enumerate(test_files):
+        if tf in unavailable:
+            pending_tests.append(_write_unavailable_test(
+                i, tf, unavailable[tf], reason="Not run: DEVICE requirement not met"))
+            continue
         steps = parse_test_file(tf)
         pending_tests.append({
             'name': test_name_of(tf),
@@ -2742,9 +2832,14 @@ def _run_device_tests(test_files, apk_version, apk_package, apk_path, args, pend
     print(f"  [{_ts()}] === RUNNING {len(test_files)} TEST(S) ===")
     print(f"{'='*60}")
 
+    if unavailable:
+        all_success = False
     for i, tf in enumerate(test_files, 1):
         test_name = test_name_of(tf)
         print(f"\n  [{_ts()}] --- TEST {i}/{len(test_files)}: {test_name} ---")
+        if tf in unavailable:
+            print(f"  [{_ts()}] TEST UNAVAILABLE: {test_name}: {unavailable[tf]}")
+            continue
         # Check if visual model config changed on disk
         try:
             check_visual_config()
@@ -2759,6 +2854,8 @@ def _run_device_tests(test_files, apk_version, apk_package, apk_path, args, pend
             )
             # Mark all remaining tests as aborted
             for remaining_i in range(i, len(test_files)):
+                if test_files[remaining_i] in unavailable:
+                    continue
                 remaining_name = test_name_of(test_files[remaining_i])
                 _update_pending_status(pending_file, remaining_name, 'aborted')
             break
@@ -2782,6 +2879,8 @@ def _run_device_tests(test_files, apk_version, apk_package, apk_path, args, pend
                 test_name=test_name, test_index=i, test_total=len(test_files),
             )
             for remaining_i in range(i + 1, len(test_files)):
+                if test_files[remaining_i] in unavailable:
+                    continue
                 remaining_name = test_name_of(test_files[remaining_i])
                 _update_pending_status(pending_file, remaining_name, 'aborted')
             print(f"  [{_ts()}] All remaining test(s) marked as aborted")
@@ -2809,7 +2908,8 @@ def _run_device_tests(test_files, apk_version, apk_package, apk_path, args, pend
         if not success:
             # Stop this device: its remaining tests (in every case) are
             # cancelled, not failed. Other devices in the run still run.
-            remaining = test_files[i:]
+            # Tests already recorded UNAVAILABLE stay so.
+            remaining = [t for t in test_files[i:] if t not in unavailable]
             for rem_tf in remaining:
                 rem_name = test_name_of(rem_tf)
                 _update_pending_status(pending_file, rem_name, 'cancelled')
@@ -2823,13 +2923,14 @@ def _run_device_tests(test_files, apk_version, apk_package, apk_path, args, pend
     print(f"{'='*60}")
 
     # Update metadata with final results
-    total = total_passed + total_failed
+    total = total_passed + total_failed + len(unavailable)
     status = 'completed' if all_success else 'completed_with_failures'
     update_run_metadata(
         status=status,
         passed=total_passed,
         failed=total_failed,
         cancelled=total_cancelled,
+        unavailable=len(unavailable),
         total=total,
         device_id=device_label,
     )

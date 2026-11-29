@@ -365,19 +365,47 @@ in the plugin's own config. For GitHub Enterprise Server the code host URL is th
 
 ### Runs, cases and build errors
 
-The run is always accepted and queued. When its turn comes, the run uses the
-Android phones and iPhones connected at that moment; if one platform has none,
-it waits up to 5 minutes (`MT_DEVICE_CONNECT_WAIT_SECS` on the viewer) for one
-to connect, then fails with "Gave up after 300s waiting for an iPhone to
-connect". Build both apps in one build (on the Mac, which has the Android SDK and
-Xcode) and pass both: the whole build is ONE run, every case on the Android
-phone and the iPhone, with one result page and a device switcher per test. For
-a single platform, pass `--app path/to/app.ipa --platform ios` (or an `.apk`
-with `--platform android`).
+The run is always accepted and queued. Its devices are the ones ticked in the
+Build & Test form; an upload without a build from the form (CI) uses every
+device a case's `DEVICE` line selects (see [INSTRUCTION.txt keys](#instructiontxt-keys)).
+When its turn comes, the run waits up to 5 minutes (`MT_DEVICE_CONNECT_WAIT_SECS`
+on the viewer) for a phone it needs that isn't connected yet. It never waits for
+a simulator or emulator: the Mobile Controller lists them all, booted or not, and
+boots one on first use. Build both apps in one build (on the Mac, which has the
+Android SDK and Xcode) and pass both: the whole build is ONE run, with one result
+page and a device switcher per test. For a single platform, pass
+`--app path/to/app.ipa --platform ios` (or an `.apk` with `--platform android`).
 
-Each `mt-tests/<case>/` folder needs an `INSTRUCTION.txt` and at least one
-test `.txt`. All cases go into the one run, in folder-name order, each keeping
-its own `INSTRUCTION.txt` (`MODE`, `CLEAR_DATA`) and snapshot baselines. Files a
+### INSTRUCTION.txt keys
+
+The header of a case's `INSTRUCTION.txt` is the run of `KEY: value` lines at the top
+(any order; blank lines and `#` comments allowed), before the first setup step. Keys are
+case-insensitive.
+
+| Key | Values | Meaning |
+|---|---|---|
+| `DEVICE` | `<ios\|android>, <physical\|virtual> [= <device>, ...]` | **Required**, one or more lines. The devices the case runs on. `virtual` is a simulator on iOS and an emulator on Android. Without `=`: every device of that platform and kind. With `=`: only the named devices, by simulator/AVD name, the phone's name from Settings, or the id (UDID, adb serial, `avd-<name>`) |
+| `MODE` | `once`, `everytime` (default) | Run the setup steps before the case's first test only, or before every test |
+| `CLEAR_DATA` | `first`, `everytime` | Android: clear app data before every test, or only before the case's first test (see Notes) |
+| `REINSTALL_APP` | `true`, `false` (default) | In a multi-case run, start this case from a reinstalled app |
+
+```
+DEVICE: android, physical
+DEVICE: ios, virtual = iPhone 16
+MODE: once
+```
+
+A case runs only on the run's devices one of its `DEVICE` lines selects; other devices
+don't run it. Its tests are **Unavailable** (and the run fails) when the case has no
+`DEVICE` line ("INSTRUCTION.txt has no DEVICE line"), a malformed one (the parse error),
+or a line the run's devices can't meet: a named device that isn't on the Mobile Controller
+or wasn't ticked, or no device at all of that platform and kind. The Build & Test form
+shows the same problems under **Missing DEVICE requirements** before the build starts.
+
+Each `mt-tests/<case>/` folder needs an `INSTRUCTION.txt` (with at least one
+`DEVICE` line) and at least one test `.txt`. All cases go into the one run, in
+folder-name order, each keeping its own `INSTRUCTION.txt` (`DEVICE`, `MODE`,
+`CLEAR_DATA`) and snapshot baselines. Files a
 test references with `@file:<path>` (plugin payloads, see PLUGIN_API.md) are
 relative to the case folder, must stay inside it, and are uploaded with the case
 automatically. Rows on
@@ -391,10 +419,12 @@ reinstalled app.
 If one platform's app doesn't build (for example an iOS signing error), pass
 the error instead of the app (`--ios-build-error <message>` plus
 `--ios-build-log <path>`, same for Android). The run still happens on the other
-platform. That platform's connected devices appear in it with every test
+platform. That platform's devices in the run appear in it with every test
 **Unavailable**, showing the error and a **View logs** button for the build
 log, and the run (and the check) fails. With no device of that platform
-connected, a stand-in entry ("iPhone (none connected)") shows it. Other setup
+in the run, a stand-in entry ("iPhone (none connected)") shows it. A run where
+no device is left at all shows one "No matching device" entry with every test
+Unavailable and its reason. Other setup
 failures (device locked, app install failed) also mark that device's tests
 Unavailable, with View logs opening the run's console log.
 
@@ -433,6 +463,7 @@ Setup:
 | `test.html` | run detail page: live view + press overlay |
 | `mt-tests/scripts/run_on_device.py` | runner CLI |
 | `mt-tests/scripts/test_runner_core.py` | runner core |
+| `mt-tests/scripts/device_requirements.py` | `DEVICE` line parser and device matching (runner and viewer) |
 | `mt-tests/scripts/controller_client.py` | HTTP client for the Mobile Controller |
 | `mt-tests/scripts/vision_analyzer.py` | HTTP client for the vision model |
 | `mt-tests/scripts/plugin_client.py` | HTTP client for device plugins (`PLUGIN_API.md`) |

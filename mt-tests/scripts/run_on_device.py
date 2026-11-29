@@ -5,8 +5,11 @@ Controller (CONTROLLER_URL). Reads test step files, performs actions through the
 controller, and uses a vision model to verify elements and compare screenshots.
 Automatically records video. Delegates step execution to test_runner_core.py.
 
-Devices are ids the controller reports (`--list-devices`): an adb serial or an
-iPhone UDID. The controller says which platform each one is.
+Devices are ids the controller reports (`--list-devices`): an adb serial, an
+iPhone or simulator UDID, or `avd-<name>`. The controller says which platform
+and kind each one is. Each case's INSTRUCTION.txt DEVICE lines say which
+devices run it (device_requirements.py); a case they can't be met for is
+UNAVAILABLE.
 
 Usage:
     python run_on_device.py --device 192.168.1.100:5555 tests/login_flow.txt
@@ -118,6 +121,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import test_runner_core as core
 import controller_client as controller
 import device_lock
+import device_requirements
 import ios_app_archive
 
 
@@ -171,35 +175,88 @@ def wait_for_previous_run(pid, run_id=None, poll_secs=2.0):
 DEFAULT_CONNECT_WAIT_SECS = 300
 
 
-def wait_for_platform_devices(platforms, timeout=None, poll_secs=5.0):
-    """Wait until the Mobile Controller serves at least one device of every
-    platform in `platforms`, then return ({platform: [ids]}, None). Gives up
-    after `timeout` seconds (MT_DEVICE_CONNECT_WAIT_SECS, default 300) and
-    returns (None, error). An unreachable controller counts as no devices."""
+PHONE_NAMES = {"android": "an Android phone", "ios": "an iPhone"}
+
+
+def _wanted_label(req):
+    """What a physical DEVICE requirement waits for, in a progress message."""
+    if req["names"]:
+        return " and ".join(req["names"])
+    return PHONE_NAMES[req["platform"]]
+
+
+def wait_for_run_devices(explicit, requirements, wait_platforms=None, timeout=None, poll_secs=5.0):
+    """Pick the run's devices from the Mobile Controller's list.
+
+    explicit: ids given with --device (the Build & Test form's ticks); they
+    are the run's devices. Without them the devices are every device a
+    DEVICE line of some case selects (`requirements`, parsed lines), limited
+    to `wait_platforms` when given.
+
+    Waits up to `timeout` seconds (MT_DEVICE_CONNECT_WAIT_SECS, default 300)
+    while an explicit id isn't listed, or, without explicit ids, while a
+    physical requirement of a wait platform isn't met or the controller
+    can't be reached. Virtual devices are never waited for: the controller
+    lists every simulator and AVD, booted or not, and boots one on first use.
+
+    Returns (controller devices, chosen ids, note); note says what the run
+    gave up waiting for, else None. Never fails: what's missing makes the
+    cases that need it UNAVAILABLE."""
     if timeout is None:
         timeout = int(os.environ.get("MT_DEVICE_CONNECT_WAIT_SECS") or DEFAULT_CONNECT_WAIT_SECS)
-    names = {"android": "an Android phone", "ios": "an iPhone"}
     deadline = time.monotonic() + timeout
     announced = None
     while True:
         devices, error = controller.list_devices()
-        found = {p: [d["id"] for d in devices if d.get("platform") == p] for p in platforms}
-        missing = [p for p in platforms if not found[p]]
-        if not missing:
+        devices = devices or []
+        friendly = device_requirements.read_device_names()
+        if explicit:
+            listed = {d.get("id") for d in devices}
+            waiting = [i for i in explicit if i not in listed]
+        else:
+            waiting = list(dict.fromkeys(
+                _wanted_label(r) for r in requirements
+                if r["kind"] == "physical"
+                and (wait_platforms is None or r["platform"] in wait_platforms)
+                and device_requirements.unmet(r, devices, friendly)))
+            if error and not devices and not waiting and requirements:
+                waiting = ["the Mobile Controller"]
+        if not waiting:
             if announced:
                 print(f"  [{core._ts()}] Devices connected; starting")
-            return found, None
-        wanted = " and ".join(names[p] for p in missing)
+            note = None
+            break
+        wanted = " and ".join(waiting)
         if time.monotonic() >= deadline:
-            reason = f"Gave up after {timeout}s waiting for {wanted} to connect"
+            note = f"Gave up after {timeout}s waiting for {wanted} to connect"
             if error:
-                reason += f" ({error})"
-            return None, reason
+                note += f" ({error})"
+            print(f"  [{core._ts()}] {note}")
+            break
         if announced != wanted:
             print(f"  [{core._ts()}] Waiting up to {timeout}s for {wanted} to connect...")
             core.initialize_run_progress("waiting_for_devices", f"Waiting for {wanted} to connect")
             announced = wanted
         time.sleep(poll_secs)
+    if explicit:
+        listed = {d.get("id") for d in devices}
+        chosen = [i for i in dict.fromkeys(explicit) if i in listed]
+    else:
+        chosen = []
+        for req in requirements:
+            for d in device_requirements.matching_devices(req, devices, friendly):
+                if d["id"] not in chosen:
+                    chosen.append(d["id"])
+    return devices, chosen, note
+
+
+def case_requirements(test_files):
+    """Every well-formed DEVICE requirement of the cases of `test_files`."""
+    reqs = []
+    for folder in dict.fromkeys(str(Path(tf).parent) for tf in test_files):
+        parsed, _error = device_requirements.parse_device_lines(core.instruction_device_lines(folder))
+        reqs += parsed
+    return reqs
 
 
 def _read_ios_bundle_id(app_path):
@@ -220,19 +277,24 @@ def _read_ios_bundle_id(app_path):
     return None
 
 
-def _record_ios_setup_failure(idx, udid, message, is_multi, test_files=()):
+def _record_ios_setup_failure(idx, udid, message, is_multi, test_files=(), unavailable=None):
     """Record why a device never started (its tests become UNAVAILABLE); a
     single-device run ends here, so without this its metadata would stay
     "running"."""
     if is_multi:
-        core.record_setup_failure(list(test_files), f"ios_device_{idx}", message)
+        core.record_setup_failure(list(test_files), f"ios_device_{idx}", message,
+                                  unavailable=unavailable)
     else:
         core.initialize_run_progress("failed", f"{udid}: {message}")
 
 
 def run_ios_devices(args, ios_app_path, ios_bundle_id, test_files,
-                    test_files_list, is_multi):
-    """Run the test suite on each iOS device. Returns (passed, failed, all_success)."""
+                    test_files_list, is_multi, schedule=None):
+    """Run the test suite on each iOS device. Returns (passed, failed, all_success).
+
+    schedule(udid) -> (that device's tests, {test: UNAVAILABLE reason}); by
+    default every test runs."""
+    schedule = schedule or (lambda _udid: (test_files, {}))
     grand_passed = 0
     grand_failed = 0
     all_success = True
@@ -245,12 +307,19 @@ def run_ios_devices(args, ios_app_path, ios_bundle_id, test_files,
 
         os.environ["DEVICE_ID"] = udid
         os.environ["DEVICE_PLATFORM"] = "ios"
+        device_tests, unavailable = schedule(udid)
+        if not any(tf not in unavailable for tf in device_tests):
+            # Only UNAVAILABLE tests: nothing to install or unlock for.
+            core._run_device_tests(device_tests, None, None, None, args, None, test_files_list,
+                                   f"ios_device_{idx}" if is_multi else None, unavailable=unavailable)
+            all_success = False
+            continue
 
         # Lockscreen guard: a locked iPhone black-screens every capture.
         if not controller.check_unlocked():
             print(f"ERROR: {udid} is locked — cannot run tests.")
             all_success = False
-            _record_ios_setup_failure(idx, udid, "device locked or unavailable", is_multi, test_files)
+            _record_ios_setup_failure(idx, udid, "device locked or unavailable", is_multi, device_tests, unavailable)
             continue
 
         # Install the app under test (.ipa or .app, via the Mobile Controller)
@@ -263,15 +332,16 @@ def run_ios_devices(args, ios_app_path, ios_bundle_id, test_files,
             if not controller.install_apk(ios_app_path):
                 print(f"ERROR: Could not install app on {udid}. Skipping.")
                 all_success = False
-                _record_ios_setup_failure(idx, udid, "app installation failed", is_multi, test_files)
+                _record_ios_setup_failure(idx, udid, "app installation failed", is_multi, device_tests, unavailable)
                 continue
             ios_app_version = ios_bundle_id
         elif ios_bundle_id:
             ios_app_version = ios_bundle_id  # app already on device
 
         passed, failed, success = core._run_device_tests(
-            test_files, ios_app_version, ios_bundle_id, ios_app_path, args,
-            None, test_files_list, f"ios_device_{idx}" if is_multi else None
+            device_tests, ios_app_version, ios_bundle_id, ios_app_path, args,
+            None, test_files_list, f"ios_device_{idx}" if is_multi else None,
+            unavailable=unavailable,
         )
         grand_passed += passed
         grand_failed += failed
@@ -302,11 +372,11 @@ def parse_build_failed(values):
     return failed, None
 
 
-def build_failed_device_entries(build_failed, android_count, ios_count):
-    """Run-metadata device entries (plus "message") for the connected devices
-    of each platform whose app didn't build. With none connected, one entry
-    stands in for the platform, so the run still shows it failed."""
-    devices, _error = controller.list_devices()
+def build_failed_device_entries(build_failed, android_count, ios_count, devices):
+    """Run-metadata device entries (plus "message") for the run's devices
+    (`devices`, controller entries) of each platform whose app didn't build.
+    With none, one entry stands in for the platform, so the run still shows
+    it failed."""
     entries = []
     for platform, message in build_failed.items():
         ids = [d.get("id") for d in devices or [] if d.get("platform") == platform and d.get("id")]
@@ -323,19 +393,6 @@ def build_failed_device_entries(build_failed, android_count, ios_count):
                                          else "Android phone (none connected)")
             entries.append(entry)
     return entries
-
-
-def split_devices_by_platform(device_ids, devices):
-    """Split requested ids into (android, ios) using the controller's device
-    list. Returns (android, ios, error); an id it doesn't serve is an error."""
-    platforms = {d.get("id"): d.get("platform") for d in devices}
-    missing = [d for d in device_ids if d not in platforms]
-    if missing:
-        return [], [], ("not connected to the Mobile Controller: "
-                        + ", ".join(missing))
-    android = [d for d in device_ids if platforms[d] == "android"]
-    ios = [d for d in device_ids if platforms[d] == "ios"]
-    return android, ios, None
 
 
 def main():
@@ -356,8 +413,10 @@ def main():
     parser.add_argument('--branch', default=None,
                        help='Git branch of the change under test (recorded in run metadata)')
     parser.add_argument('--device', nargs='+',
-                       help='Device id(s) from the Mobile Controller: adb serials '
-                            'and iPhone UDIDs, separated by spaces')
+                       help='Device id(s) from the Mobile Controller (adb serials, iPhone '
+                            'UDIDs, simulator UDIDs, avd-<name>), separated by spaces: the '
+                            "run's devices. Without it the devices are those the cases' "
+                            'DEVICE lines select.')
     parser.add_argument('--ios-app', default=None,
                        help='Path to an iOS .ipa, a .app bundle, or a .zip containing one '
                             'to install on iOS devices before running tests.')
@@ -377,9 +436,10 @@ def main():
                        help='Run id of the --after-pid run, for the progress message')
     parser.add_argument('--wait-for-platform', action='append', default=[],
                        choices=['android', 'ios'],
-                       help='Test every device of this platform the controller serves when '
-                            'the run starts; wait up to MT_DEVICE_CONNECT_WAIT_SECS (300) '
-                            'for one to connect. Repeat for both platforms.')
+                       help="This platform's app is in the run: test its devices (--device, "
+                            "or those the cases' DEVICE lines select when the run starts), "
+                            'waiting up to MT_DEVICE_CONNECT_WAIT_SECS (300) for a phone a '
+                            'DEVICE line needs to connect. Repeat for both platforms.')
     parser.add_argument('--record-snapshots', action='store_true',
                        help='Save every SNAPSHOT as a new baseline candidate without '
                             'comparing; the run ends as "recording", never "passed"')
@@ -404,7 +464,8 @@ def main():
             print(f"ERROR: {error}")
             sys.exit(1)
         for d in devices:
-            print(f"  {d['id']:40s} {d['platform']:8s} {d.get('model') or ''}")
+            print(f"  {d['id']:40s} {d['platform']:8s} {d.get('kind') or 'physical':10s} "
+                  f"{d.get('name') or d.get('model') or ''}")
         print(f"\nTotal: {len(devices)} device(s)\n")
         sys.exit(0)
 
@@ -467,38 +528,102 @@ def main():
     if error:
         print(f"ERROR: {error}")
         sys.exit(2)
+    platform_mode = bool(args.wait_for_platform or build_failed)
     args.wait_for_platform = [p for p in args.wait_for_platform if p not in build_failed]
+    # Platforms the run may use: those with an app (--wait-for-platform) and
+    # those whose app didn't build (shown failed). Without either (an
+    # explicit --device run) every platform.
+    run_platforms = (set(args.wait_for_platform) | set(build_failed)) if platform_mode else None
 
-    # Platforms to test on whatever devices are connected now (the viewer
-    # leaves this to the run, so a queued run sees the devices of its turn).
-    if args.wait_for_platform:
-        found, error = wait_for_platform_devices(list(dict.fromkeys(args.wait_for_platform)))
-        if error:
-            print(f"ERROR: {error}")
-            core.save_run_metadata(branch=(args.branch or "").strip() or None)
-            core.initialize_run_progress("failed", error)
-            sys.exit(1)
-        for ids in found.values():
-            args.device += [d for d in ids if d not in args.device]
+    # Resolve test files first: the cases' DEVICE lines pick the devices.
+    test_files = []
+    test_files_list = []
+    if args.device or args.wait_for_platform or build_failed:
+        core.initialize_run_progress("discovering_tests", "Discovering test files")
+        test_files = core.resolve_test_files(args)
 
-    # Ask the controller what each device is before doing anything to them.
+        # Copy test files from --test-dir if specified
+        core.copy_test_files_from_dir(args, test_files)
+
+        # Check test files exist
+        for tf in test_files:
+            if not os.path.exists(tf):
+                print(f"ERROR: Test file not found: {tf}")
+                core.initialize_run_progress("failed", f"Test file not found: {tf}")
+                sys.exit(1)
+
+        # Keep the exact .txt files this run used, for the run page.
+        core.save_test_sources(test_files)
+
+        # Save test_files_list for metadata
+        test_files_list = core.build_test_files_list(args)
+
+    # The run's devices: the explicit --device ids (Build & Test ticks), or
+    # every device a case's DEVICE line selects. A queued run picks them when
+    # its turn comes; it waits for a missing phone, never for a simulator or
+    # emulator (the controller boots those on first use).
     args.ios_device = []
-    if args.device:
-        error = controller.check_api_version()
-        devices = []
-        if not error:
-            devices, error = controller.list_devices()
-        if not error:
-            args.device, args.ios_device, error = split_devices_by_platform(
-                args.device, devices)
-        if error:
-            print(f"ERROR: {error}")
-            core.save_run_metadata(branch=(args.branch or "").strip() or None)
-            core.initialize_run_progress("failed", error)
-            sys.exit(1)
+    run_devices = []      # controller entries of every device in the run
+    unavailable = {}      # test file -> why its case can't run
+    per_device = {}       # device id -> test files it runs
+    wait_note = None
+    if test_files:
+        devices, chosen, wait_note = wait_for_run_devices(
+            list(args.device), case_requirements(test_files),
+            wait_platforms=set(args.wait_for_platform) if platform_mode else None)
+        by_id = {d.get("id"): d for d in devices}
+        for dev_id in args.device:
+            if dev_id not in by_id:
+                print(f"  [{core._ts()}] {dev_id} is not on the Mobile Controller; left out of the run")
+        run_devices = [by_id[i] for i in chosen]
+        if run_platforms is not None:
+            for d in run_devices:
+                if d.get("platform") not in run_platforms:
+                    print(f"  [{core._ts()}] {d['id']}: no {PLATFORM_NAMES.get(d.get('platform'), d.get('platform'))} "
+                          "app in this run; left out")
+            run_devices = [d for d in run_devices if d.get("platform") in run_platforms]
+        if run_devices:
+            error = controller.check_api_version()
+            if error:
+                print(f"ERROR: {error}")
+                core.save_run_metadata(branch=(args.branch or "").strip() or None)
+                core.initialize_run_progress("failed", error)
+                sys.exit(1)
+        per_device, unavailable = core.plan_device_tests(
+            test_files, run_devices, device_requirements.read_device_names())
+        for tf, reason in unavailable.items():
+            print(f"  [{core._ts()}] UNAVAILABLE {core.test_name_of(tf)}: {reason}")
+        tested = []
+        for d in run_devices:
+            if d.get("platform") in build_failed:
+                continue
+            if not per_device.get(d["id"]) and not unavailable:
+                print(f"  [{core._ts()}] {d['id']}: no case's DEVICE line selects it; left out")
+                continue
+            tested.append(d)
+        args.device = [d["id"] for d in tested if d.get("platform") == "android"]
+        args.ios_device = [d["id"] for d in tested if d.get("platform") == "ios"]
+
+    def schedule(dev_id):
+        """(the tests this device runs or reports UNAVAILABLE, in run order,
+        {test: reason} for the UNAVAILABLE ones)."""
+        mine = set(per_device.get(dev_id) or [])
+        return [tf for tf in test_files if tf in mine or tf in unavailable], unavailable
+
     has_ios = bool(args.ios_device)
     build_failed_entries = build_failed_device_entries(
-        build_failed, len(args.device), len(args.ios_device)) if build_failed else []
+        build_failed, len(args.device), len(args.ios_device),
+        [d for d in run_devices if d.get("platform") in build_failed]) if build_failed else []
+    # No device left to run anything (none matched, none connected): one
+    # stand-in entry shows every test UNAVAILABLE with its reason.
+    stand_in = None
+    if test_files and not (args.device or args.ios_device or build_failed_entries):
+        platform = next(iter(args.wait_for_platform), None) or next(
+            (d.get("platform") for d in run_devices), "android")
+        stand_in = {"id": "device_1" if platform == "android" else "ios_device_1",
+                    "platform": platform, "name": "No matching device"}
+        reason = wait_note or "no device in this run matches the case's DEVICE lines"
+        unavailable = {tf: unavailable.get(tf, reason) for tf in test_files}
     first_device = next(iter(args.device + args.ios_device), None)
     if first_device:
         os.environ["DEVICE_ID"] = first_device
@@ -590,49 +715,30 @@ def main():
             core.initialize_run_progress("failed", "iOS bundle ID unknown")
             sys.exit(1)
 
-    # Resolve test files
-    test_files = []
-    test_files_list = []
-    if args.device or has_ios or build_failed_entries:
-        core.initialize_run_progress("discovering_tests", "Discovering test files")
-        test_files = core.resolve_test_files(args)
-
-        # Copy test files from --test-dir if specified
-        core.copy_test_files_from_dir(args, test_files)
-
-        # Check test files exist
-        for tf in test_files:
-            if not os.path.exists(tf):
-                print(f"ERROR: Test file not found: {tf}")
-                core.initialize_run_progress("failed", f"Test file not found: {tf}")
-                if apk_version:
-                    core.uninstall_apk_from_device(apk_package)
-                sys.exit(1)
-
-        # Keep the exact .txt files this run used, for the run page.
-        core.save_test_sources(test_files)
-
-        # Save test_files_list for metadata
-        test_files_list = core.build_test_files_list(args)
-
     # Run tests on each device in sequence
     grand_passed = 0
     grand_failed = 0
     grand_all_success = True
     is_multi = ((len(args.device) + len(args.ios_device) > 1) or args.ios_placeholder
-                or bool(build_failed_entries))
+                or bool(build_failed_entries) or bool(unavailable) or bool(stand_in))
     if is_multi:
         core.initialize_multi_device_run(
             args.device, args.ios_placeholder,
             ios_devices=args.ios_device,
             branch=(args.branch or "").strip() or None,
             build_failed=[{k: v for k, v in e.items() if k != "message"} for e in build_failed_entries],
+            device_tests={dev_id: [core.test_name_of(tf) for tf in schedule(dev_id)[0]]
+                          for dev_id in args.device + args.ios_device},
+            extra_devices=[stand_in] if stand_in else None,
         )
     # Devices whose app didn't build fail first: nothing to run on them.
     build_logs = dict(v.partition("=")[::2] for v in args.build_log if "=" in v)
     for entry in build_failed_entries:
         core.record_setup_failure(test_files, entry["id"], entry["message"],
                                   build_logs.get(entry["platform"]))
+        grand_all_success = False
+    if stand_in:
+        core.record_setup_failure(test_files, stand_in["id"], unavailable)
         grand_all_success = False
 
     for idx, device in enumerate(args.device, 1):
@@ -643,13 +749,25 @@ def main():
 
         os.environ["DEVICE_ID"] = device
         os.environ["DEVICE_PLATFORM"] = "android"
+        device_tests, device_unavailable = schedule(device)
+        if not any(tf not in device_unavailable for tf in device_tests):
+            # Only UNAVAILABLE tests: nothing to unlock or install for (the
+            # first device's APK, installed above, is removed again).
+            first = idx == 1
+            core._run_device_tests(device_tests, apk_version if first else None,
+                                   apk_package if first else None, None, args, None,
+                                   test_files_list, f"device_{idx}" if is_multi else None,
+                                   unavailable=device_unavailable)
+            grand_all_success = False
+            continue
 
         # A locked phone black-screens every capture.
         if not controller.check_unlocked():
             print(f"ERROR: {device} is locked or unavailable. Skipping.")
             grand_all_success = False
             if is_multi:
-                core.record_setup_failure(test_files, f"device_{idx}", "device locked or unavailable")
+                core.record_setup_failure(device_tests, f"device_{idx}", "device locked or unavailable",
+                                          unavailable=device_unavailable)
             else:
                 core.initialize_run_progress("failed", f"{device}: device locked or unavailable")
             continue
@@ -662,7 +780,8 @@ def main():
                     print(f"ERROR: Could not install APK on {device}. Skipping.")
                     grand_all_success = False
                     core.record_setup_failure(
-                        test_files, f"device_{idx}", "APK installation failed")
+                        device_tests, f"device_{idx}", "APK installation failed",
+                        unavailable=device_unavailable)
                     continue
             else:
                 apk_version, apk_package, apk_path = core.install_apk_on_device(args.apk)
@@ -670,13 +789,15 @@ def main():
                     print(f"ERROR: Could not install APK on {device}. Skipping.")
                     grand_all_success = False
                     core.record_setup_failure(
-                        test_files, f"device_{idx}", "APK installation failed")
+                        device_tests, f"device_{idx}", "APK installation failed",
+                        unavailable=device_unavailable)
                     continue
 
         # Run tests for this device
         passed, failed, success = core._run_device_tests(
-            test_files, apk_version, apk_package, apk_path, args,
-            None, test_files_list, f"device_{idx}" if is_multi else None
+            device_tests, apk_version, apk_package, apk_path, args,
+            None, test_files_list, f"device_{idx}" if is_multi else None,
+            unavailable=device_unavailable,
         )
         grand_passed += passed
         grand_failed += failed
@@ -686,7 +807,8 @@ def main():
     # ── iOS devices ──
     if has_ios:
         ios_passed, ios_failed, ios_success = run_ios_devices(
-            args, ios_app_path, ios_bundle_id, test_files, test_files_list, is_multi
+            args, ios_app_path, ios_bundle_id, test_files, test_files_list, is_multi,
+            schedule=schedule,
         )
         grand_passed += ios_passed
         grand_failed += ios_failed

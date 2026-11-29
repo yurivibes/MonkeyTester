@@ -195,12 +195,18 @@ class BuildPluginClient:
         return {"repo": repo, "default": str(body.get("default") or ""), "branches": names}
 
     def cases(self, repo, ref, timeout=30):
-        """GET /repos/<o>/<r>/cases?ref= -> {repo, ref, cases, recipes}."""
+        """GET /repos/<o>/<r>/cases?ref= -> {repo, ref, cases, recipes,
+        devices?}; devices only when the plugin reports the cases' DEVICE
+        lines."""
         body = self._request("GET", repo_path(repo) + "/cases?" + urlencode({"ref": ref}),
                              timeout=timeout)
-        return {"repo": repo, "ref": ref,
-                "cases": sorted(str(c) for c in body.get("cases") or [] if isinstance(c, str)),
-                "recipes": recipe_flags(body.get("recipes"))}
+        out = {"repo": repo, "ref": ref,
+               "cases": sorted(str(c) for c in body.get("cases") or [] if isinstance(c, str)),
+               "recipes": recipe_flags(body.get("recipes"))}
+        devices = device_lines(body.get("devices"))
+        if devices is not None:
+            out["devices"] = devices
+        return out
 
     def start_build(self, repo, branch, platforms, cases, request_id, timeout=30):
         """POST /builds -> {build_ref, url}."""
@@ -254,6 +260,25 @@ def recipe_flags(raw):
     """{platform: True|False|None} from a recipes answer (None = unknown)."""
     raw = raw if isinstance(raw, dict) else {}
     return {p: raw.get(p) if isinstance(raw.get(p), bool) else None for p in PLATFORMS}
+
+
+MAX_DEVICE_LINES = 20       # DEVICE lines kept per case
+MAX_DEVICE_LINE_CHARS = 500
+
+
+def device_lines(raw):
+    """A cases answer's optional `devices` -> {case: [raw DEVICE values]}, or
+    None when the plugin sent no such key (an older plugin: unknown). Only
+    string values are kept, trimmed; the viewer parses them."""
+    if not isinstance(raw, dict):
+        return None
+    out = {}
+    for case, lines in raw.items():
+        if not isinstance(case, str) or not isinstance(lines, list):
+            continue
+        out[case] = [" ".join(v.split())[:MAX_DEVICE_LINE_CHARS] for v in lines
+                     if isinstance(v, str)][:MAX_DEVICE_LINES]
+    return out
 
 
 def build_status(body):

@@ -42,16 +42,14 @@ class ParseTests(unittest.TestCase):
         _, err = run_on_device.parse_build_failed(["windows=x"])
         self.assertIn("--build-failed", err)
 
-    def test_entries_use_the_connected_devices(self):
-        with patch.object(run_on_device.controller, "list_devices", return_value=(DEVICES, None)):
-            entries = run_on_device.build_failed_device_entries({"ios": "iOS app didn't build"}, 1, 0)
+    def test_entries_use_the_runs_devices(self):
+        entries = run_on_device.build_failed_device_entries({"ios": "iOS app didn't build"}, 1, 0, DEVICES)
         self.assertEqual(entries, [{
             "id": "ios_device_1", "platform": "ios", "message": "iOS app didn't build",
             "serial": "ios:00008030-000C50D42EE3802E", "name": "iPhone SE"}])
 
-    def test_no_device_connected_still_shows_the_platform(self):
-        with patch.object(run_on_device.controller, "list_devices", return_value=([], "down")):
-            entries = run_on_device.build_failed_device_entries({"ios": "m"}, 1, 0)
+    def test_no_device_in_the_run_still_shows_the_platform(self):
+        entries = run_on_device.build_failed_device_entries({"ios": "m"}, 1, 0, [])
         self.assertEqual([(e["id"], e["name"]) for e in entries],
                          [("ios_device_1", "iPhone (none connected)")])
 

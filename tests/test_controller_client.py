@@ -193,21 +193,5 @@ class ControllerClientTests(unittest.TestCase):
         self.assertEqual(client._cached_screen_size(), (100, 200))
 
 
-class DevicePlatformSplitTests(unittest.TestCase):
-    def setUp(self):
-        with patch.dict(os.environ, {"VISION_TESTS_DIR": tempfile.mkdtemp()}):
-            import run_on_device
-        self.split = run_on_device.split_devices_by_platform
-
-    def test_splits_by_what_the_controller_reports(self):
-        devices = [{"id": "a:1", "platform": "android"}, {"id": "B", "platform": "ios"}]
-        self.assertEqual(self.split(["B", "a:1"], devices), (["a:1"], ["B"], None))
-
-    def test_device_the_controller_does_not_serve_is_an_error(self):
-        android, ios, error = self.split(["gone:1"], [])
-        self.assertIn("gone:1", error)
-        self.assertEqual((android, ios), ([], []))
-
-
 if __name__ == "__main__":
     unittest.main()

@@ -99,7 +99,7 @@ All HTML pages use `{{CSS}}` and `{{JS}}` placeholders replaced at serve time by
 
 ### Test Launching (/api/run-test)
 1. Hand-parse multipart/form-data (stdlib only)
-2. Resolve targets: the chosen device ids, or the devices the Mobile Controller reports for the chosen platform
+2. Resolve targets: the chosen device ids; for a build plugin upload (platform mode), the devices ticked in the build's Build & Test form (`devices` on the build record, passed as `--device`), else none, and the runner picks them from the cases' `DEVICE` lines
 3. Stage files in `Run/.uploads/<upload_id>/`
 4. Launch `run_on_device.py` as a detached subprocess
 5. Poll `Run/` for the new run directory (up to 15s) and return `run_id`
@@ -109,7 +109,7 @@ CI uploads through the same route (see `ci/mt-submit/` and "API — CI" in `AGEN
 
 ## Component: Runner
 
-`run_on_device.py` asks the controller for its API version and for the platform of each requested device, then runs the suite on each device through `test_runner_core.py`. If the controller is unreachable, or a device isn't connected, the run fails with that reason.
+`run_on_device.py` resolves the test files first, then picks the run's devices: the `--device` ids, or every controller device a case's `DEVICE` line selects (only the platforms with an app or a build error in platform mode). It waits up to `MT_DEVICE_CONNECT_WAIT_SECS` for a phone it needs, never for a simulator or emulator (the controller lists them all and boots one on first use). `test_runner_core.plan_device_tests` then decides per device which tests it runs (the cases one of whose lines selects it) and which tests are UNAVAILABLE for every device (no or a malformed `DEVICE` line, or a line the run's devices can't meet). The parser and matcher live in `device_requirements.py`, shared with the viewer's Build & Test form. Each device runs its tests through `test_runner_core.py`; a failure cancels that device's remaining tests, UNAVAILABLE ones stay UNAVAILABLE. The root `run_metadata.json` lists each device's `tests`, so the run page shows a device only under its own tests. An unreachable controller or a controller on another API version fails the run with that reason.
 
 Every device operation is an HTTP call in `controller_client.py`. Coordinates are device pixels everywhere, and the press overlay gets each tap and swipe from `press_events.py`.
 
