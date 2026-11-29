@@ -465,3 +465,18 @@ Setup:
   mismatched `END IF` fails the test.
 - Screen recordings are made on the controller and downloaded to the run's
   outputs dir when recording stops.
+
+## License
+
+The MonkeyTester viewer is licensed under the GNU Affero General Public
+License v3.0 only (`AGPL-3.0-only`); see [LICENSE](LICENSE).
+
+If you run a modified version of the viewer as a network service, AGPL
+section 13 requires you to offer its users the complete corresponding source
+of your version.
+
+Releases before this change were published under Apache-2.0 and stay
+available under those terms. The plugins (Mobile Controller, AI, Build-*,
+ESP32, Diff) are separate repositories and keep their own licenses
+(Apache-2.0); they talk to the viewer over HTTP and are not affected by the
+viewer's license.
