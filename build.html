@@ -7,6 +7,8 @@
 <style>
 {{CSS}}
 .build-form { display: flex; flex-direction: column; gap: 18px; max-width: 640px; }
+/* The device tables get more room than the form's fields (up to 960px, never narrower than the form). */
+.build-form > .devices-field { width: max(100%, min(960px, calc(100vw - 300px))); }
 .field-group { display: flex; flex-direction: column; gap: 6px; }
 .field-group > label, .field-label { font-size: 0.8rem; font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px; }
 .field-group select {
@@ -62,7 +64,8 @@
 .device-table th:nth-child(2) { width: 34%; }
 .device-table th:nth-child(3) { width: 30%; }
 .device-table th:nth-child(4), .device-table th:nth-child(5) { width: 14%; }
-.device-table td { overflow-wrap: anywhere; }
+/* One line per device: long names/UDIDs end in an ellipsis, the full text is the cell's title. */
+.device-table td { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .device-table th.dt-pick, .device-table td.dt-pick { text-align: center; }
 .device-table td.dt-pick input { accent-color: var(--accent); }
 .device-table td.dt-name { font-weight: 600; }
@@ -113,7 +116,7 @@
             <div class="check-grid" id="cases"><span class="field-hint">Pick a branch first.</span></div>
             <div class="field-hint">Read from <code>mt-tests/</code> on the chosen branch.</div>
         </div>
-        <div class="field-group">
+        <div class="field-group devices-field">
             <span class="field-label">Devices</span>
             <div class="field-hint">The run uses the ticked devices. Ticks follow the selected cases' DEVICE lines; change them if you like. A case runs on the ticked devices its DEVICE lines select.</div>
             <div class="device-table-title">Android</div>
@@ -331,13 +334,15 @@ function wantedPlatforms() {
     return out;
 }
 
+function attr(s) { return escapeHtml(s || '').replace(/"/g, '&quot;'); }
 const STATE_NAMES = { available: 'Available', shutdown: 'Shut down', booting: 'Booting', booted: 'Booted' };
 function deviceRow(d) {
     const id = escapeHtml(d.id).replace(/"/g, '&quot;');
     return '<tr><td class="dt-pick"><input type="checkbox" name="device" value="' + id + '"' +
         (ticks[d.id] ? ' checked' : '') + ' aria-label="Run on ' + escapeHtml(d.friendly_name || d.id).replace(/"/g, '&quot;') + '"></td>' +
-        '<td class="dt-name">' + escapeHtml(d.friendly_name || d.id) + '</td>' +
-        '<td>' + escapeHtml(d.model || '—') + '</td>' +
+        '<td class="dt-name" title="' + attr(d.friendly_name && d.friendly_name !== d.id ? d.friendly_name + ' (' + d.id + ')' : d.id) + '">' +
+            escapeHtml(d.friendly_name || d.id) + '</td>' +
+        '<td title="' + attr(d.model || '') + '">' + escapeHtml(d.model || '—') + '</td>' +
         '<td>' + (deviceKind(d) === 'virtual' ? 'Virtual' : 'Physical') + '</td>' +
         '<td>' + escapeHtml(STATE_NAMES[d.state] || d.state || '—') + '</td></tr>';
 }
