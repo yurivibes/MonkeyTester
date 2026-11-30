@@ -126,7 +126,9 @@ def _delete(path, timeout=300):
 
 def list_devices():
     """Devices the controller serves now. Returns (devices, error), where each
-    device is {"id", "platform", "model"}. One platform failing isn't an error
+    device is {"id", "platform", "kind", "model", "name", "state"} (kind:
+    physical, simulator or emulator; an older controller sends no kind, which
+    means physical). One platform failing isn't an error
     while the other still has devices, so the run can use those."""
     try:
         ok, body = _get("/devices", timeout=30)

@@ -35,7 +35,7 @@ class DeviceEventRelayTests(unittest.TestCase):
 
         self.assertEqual(event, {
             "devices": [{"id": "a:1", "platform": "android", "model": "M",
-                         "friendly_name": "Lab phone"}],
+                         "friendly_name": "Lab phone", "match_names": ["a:1", "lab phone"]}],
             "error": "devicectl down",
         })
 

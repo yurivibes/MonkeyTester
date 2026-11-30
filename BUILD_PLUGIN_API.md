@@ -130,6 +130,21 @@ branch, default first.
 — the `mt-tests/<case>/INSTRUCTION.txt` folders on that branch, sorted, and which
 build scripts the branch has. Unknown branch → 404.
 
+Optional `devices`: each case's `DEVICE` lines, so Build & Test can tick the devices and
+check them before the build starts:
+
+```json
+{"repo": "o/r", "ref": "feat/x", "cases": ["device-setup", "onboarding"],
+ "recipes": {"android": true, "ios": true},
+ "devices": {"device-setup": ["ios, physical", "android, virtual = MT_Pixel"], "onboarding": []}}
+```
+
+For every listed case: the raw value after `DEVICE:` of each `DEVICE` line in the header of
+its `INSTRUCTION.txt`, in file order, trimmed; `[]` when the case has none. Plugins don't
+interpret the values; the viewer parses them. A plugin without the key (older plugins) means
+"unknown": the form ticks nothing and doesn't block, and the runner still enforces the
+lines. The viewer keeps only string values and the listed cases.
+
 ### `POST /builds`
 
 ```json

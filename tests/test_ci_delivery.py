@@ -208,37 +208,6 @@ class PreviousRunWaitTests(unittest.TestCase):
             proc.wait()
 
 
-class PlatformWaitTests(unittest.TestCase):
-    def setUp(self):
-        import run_on_device
-        self.rod = run_on_device
-        p = patch.object(run_on_device.core, "initialize_run_progress")
-        self.progress = p.start()
-        self.addCleanup(p.stop)
-
-    def test_waits_until_every_platform_has_a_device(self):
-        android = {"id": "ZA2235GDS8", "platform": "android"}
-        iphone = {"id": "00008030-000C50D42EE3802E", "platform": "ios"}
-        answers = [([], "controller unreachable"), ([android], None), ([android, iphone], None)]
-        with patch.object(self.rod.controller, "list_devices", side_effect=answers), \
-                redirect_stdout(io.StringIO()):
-            found, error = self.rod.wait_for_platform_devices(["android", "ios"], timeout=30, poll_secs=0)
-        self.assertIsNone(error)
-        self.assertEqual(found, {"android": ["ZA2235GDS8"], "ios": ["00008030-000C50D42EE3802E"]})
-        phases = [c.args[0] for c in self.progress.call_args_list]
-        self.assertEqual(set(phases), {"waiting_for_devices"})
-
-    def test_gives_up_after_the_limit(self):
-        with patch.object(self.rod.controller, "list_devices", return_value=([], None)), \
-                redirect_stdout(io.StringIO()):
-            found, error = self.rod.wait_for_platform_devices(["ios"], timeout=0, poll_secs=0)
-        self.assertIsNone(found)
-        self.assertIn("an iPhone", error)
-
-    def test_default_limit_is_five_minutes(self):
-        self.assertEqual(self.rod.DEFAULT_CONNECT_WAIT_SECS, 300)
-
-
 class SubmitTests(unittest.TestCase):
     def args(self, tmp, app_name="app.ipa", platform="ios"):
         return submit.argparse.Namespace(

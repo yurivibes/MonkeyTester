@@ -7,6 +7,8 @@
 <style>
 {{CSS}}
 .build-form { display: flex; flex-direction: column; gap: 18px; max-width: 640px; }
+/* The device tables get more room than the form's fields (up to 960px, never narrower than the form). */
+.build-form > .devices-field { width: max(100%, min(960px, calc(100vw - 300px))); }
 .field-group { display: flex; flex-direction: column; gap: 6px; }
 .field-group > label, .field-label { font-size: 0.8rem; font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px; }
 .field-group select {
@@ -50,6 +52,29 @@
 .badge.state-building, .badge.state-testing { background: color-mix(in srgb, var(--running) 15%, transparent); color: var(--running); border: 1px solid color-mix(in srgb, var(--running) 30%, transparent); box-shadow: 0 0 0 0 color-mix(in srgb, var(--running) 50%, transparent); animation: build-pulse 1.6s infinite; }
 .badge.state-passed { background: var(--pass-bg); color: var(--pass); border: 1px solid color-mix(in srgb, var(--pass) 30%, transparent); }
 .badge.state-failed, .badge.state-build_failed, .badge.state-dispatch_failed, .badge.state-cancelled { background: var(--fail-bg); color: var(--fail); border: 1px solid color-mix(in srgb, var(--fail) 30%, transparent); }
+/* Device tables: the same table look as Settings → Plugins. */
+.device-table-title { font-size: 0.8rem; font-weight: 600; margin: 6px 0 2px; }
+.device-table-wrap { width: 100%; overflow-x: auto; }
+.device-table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+.device-table th, .device-table td { border: 1px solid var(--border); padding: 6px 8px; text-align: left; vertical-align: top; }
+.device-table td { background: var(--surface); }
+.device-table th { background: var(--card); color: var(--text-muted); font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; white-space: nowrap; }
+/* Same column widths in both tables, so they line up. */
+.device-table { table-layout: fixed; }
+.device-table th:nth-child(2) { width: 34%; }
+.device-table th:nth-child(3) { width: 30%; }
+.device-table th:nth-child(4), .device-table th:nth-child(5) { width: 14%; }
+/* One line per device: long names/UDIDs end in an ellipsis, the full text is the cell's title. */
+.device-table td { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.device-table th.dt-pick, .device-table td.dt-pick { text-align: center; }
+.device-table td.dt-pick input { accent-color: var(--accent); }
+.device-table td.dt-name { font-weight: 600; }
+.device-table td.dt-empty { color: var(--text-muted); font-size: 0.8rem; }
+.check-option.read-only { cursor: default; }
+.device-problems { border-color: var(--fail); }
+.device-problems strong { color: var(--fail); }
+.device-problems ul { margin: 6px 0 0 18px; padding: 0; }
+.device-problems li { margin: 2px 0; overflow-wrap: anywhere; }
 @keyframes build-pulse { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--running) 50%, transparent); } 70% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--running) 0%, transparent); } 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--running) 0%, transparent); } }
 </style>
 </head>
@@ -83,6 +108,7 @@
                 <label class="check-option"><input type="checkbox" name="platform" value="ios" checked> iOS</label>
             </div>
             <div class="field-hint" id="platform-hint" hidden></div>
+            <div class="field-hint" id="platform-derived" hidden>Set by the selected cases' DEVICE lines: an app is built for a platform when a selected case has a DEVICE line for it.</div>
         </div>
         <div class="field-group">
             <span class="field-label">Test cases</span>
@@ -90,6 +116,22 @@
             <div class="check-grid" id="cases"><span class="field-hint">Pick a branch first.</span></div>
             <div class="field-hint">Read from <code>mt-tests/</code> on the chosen branch.</div>
         </div>
+        <div class="field-group devices-field">
+            <span class="field-label">Devices</span>
+            <div class="field-hint">The run uses the ticked devices. Ticks follow the selected cases' DEVICE lines; change them if you like. A case runs on the ticked devices its DEVICE lines select.</div>
+            <div class="device-table-title">Android</div>
+            <div class="device-table-wrap"><table class="device-table" id="devices-android">
+                <thead><tr><th class="dt-pick">Run</th><th>Name</th><th>Model</th><th>Type</th><th>State</th></tr></thead>
+                <tbody><tr><td colspan="5" class="dt-empty">Loading…</td></tr></tbody>
+            </table></div>
+            <div class="device-table-title">iOS</div>
+            <div class="device-table-wrap"><table class="device-table" id="devices-ios">
+                <thead><tr><th class="dt-pick">Run</th><th>Name</th><th>Model</th><th>Type</th><th>State</th></tr></thead>
+                <tbody><tr><td colspan="5" class="dt-empty">Loading…</td></tr></tbody>
+            </table></div>
+        </div>
+        <div id="device-problems" class="notice device-problems" role="alert" hidden><strong>Missing DEVICE requirements</strong><ul id="device-problems-list"></ul></div>
+        <div id="device-unknown" class="notice" hidden>The build plugin didn't report the cases' DEVICE lines, so no device is ticked for you and missing devices can't be checked here. The run still checks every case's DEVICE lines.</div>
         <div id="recipes-missing" hidden></div>
         <button type="submit" class="btn-run" id="start-btn">Build &amp; Test</button>
         <div id="form-status" class="form-status" role="status"></div>
@@ -162,23 +204,34 @@ async function loadBranches() {
 
 const PLATFORM_NAMES = { android: 'Android', ios: 'iOS' };
 
+// The cases answer of the chosen branch: requirements = each case's DEVICE
+// lines parsed by the viewer ({lines: [{raw, platform, kind, names}],
+// error}); missing when the build plugin doesn't report them (unknown).
+let caseData = null;
+let deviceList = [];        // the Mobile Controller's devices (watchDevices)
+let deviceError = '';
+const ticks = {};           // device id -> ticked
+
 async function loadCases() {
     const repo = document.getElementById('repo-input').value;
     const ref = document.getElementById('branch-input').value;
     const box = document.getElementById('cases');
+    caseData = null;
     setPlatforms(null);
-    if (!ref) { box.innerHTML = '<span class="field-hint">Pick a branch first.</span>'; return; }
+    if (!ref) { box.innerHTML = '<span class="field-hint">Pick a branch first.</span>'; refreshDevices(true); return; }
     box.innerHTML = '<span class="field-hint">Loading cases…</span>';
     try {
         const data = await getJSON('/api/builds/cases?repo=' + encodeURIComponent(repo) + '&ref=' + encodeURIComponent(ref));
+        caseData = data;
         setPlatforms(data);
         box.innerHTML = data.cases.length
             ? data.cases.map(c => '<label class="check-option"><input type="checkbox" name="case" value="' +
-                escapeHtml(c) + '" checked> ' + escapeHtml(c) + '</label>').join('')
+                escapeHtml(c).replace(/"/g, '&quot;') + '" checked> ' + escapeHtml(c) + '</label>').join('')
             : '<span class="field-hint">This branch has no mt-tests/&lt;case&gt;/INSTRUCTION.txt.</span>';
     } catch (e) {
         box.innerHTML = '<span class="field-hint" style="color:var(--fail)">' + escapeHtml(e.message) + '</span>';
     }
+    refreshDevices(true);
 }
 
 // Platforms the project's build plugin can't build on its host (e.g. iOS on
@@ -219,16 +272,152 @@ function setPlatforms(data) {
     const box = document.getElementById('recipes-missing');
     box.innerHTML = missing.join('');
     box.hidden = !missing.length;
-    document.getElementById('start-btn').disabled = !buildablePlatforms.length;
+    updateStartButton();
 }
 
 function setAllCases(on) {
     document.querySelectorAll('#cases input[name=case]').forEach(cb => { cb.checked = on; });
+    refreshDevices(true);
 }
 
 function checked(name) {
     return Array.from(document.querySelectorAll('input[name=' + name + ']:checked')).map(cb => cb.value);
 }
+
+// ── DEVICE lines against the controller's devices ──
+// Same rules as mt-tests/scripts/device_requirements.py: platform equal;
+// physical matches a phone, virtual a simulator (iOS) or emulator
+// (Android); a name matches one of the device's match_names (id, the
+// controller's name, the Settings name; lowercased by the viewer).
+function requirementsKnown() { return !!(caseData && caseData.requirements); }
+function deviceKind(d) { return ['simulator', 'emulator', 'virtual'].includes(String(d.kind || '').toLowerCase()) ? 'virtual' : 'physical'; }
+function kindMatches(req, d) { return d.platform === req.platform && deviceKind(d) === req.kind; }
+function nameMatches(name, d) { return (d.match_names || []).includes(String(name).trim().toLowerCase()); }
+function deviceMatches(req, d) { return kindMatches(req, d) && (!req.names.length || req.names.some(n => nameMatches(n, d))); }
+function kindLabel(req) {
+    const noun = req.kind === 'virtual' ? (req.platform === 'ios' ? 'simulator' : 'emulator') : 'physical device';
+    return (PLATFORM_NAMES[req.platform] || req.platform) + ' ' + noun;
+}
+function unmetReason(req) {
+    const where = 'on the Mobile Controller';
+    if (req.names.length) {
+        const candidates = deviceList.filter(d => kindMatches(req, d));
+        const missing = req.names.filter(n => !candidates.some(d => nameMatches(n, d)));
+        if (!missing.length) return '';
+        return req.names.length === 1 ? 'not found ' + where : missing.join(', ') + ' not found ' + where;
+    }
+    return deviceList.some(d => kindMatches(req, d)) ? '' : 'no ' + kindLabel(req) + ' ' + where;
+}
+function selectedRequirements() {
+    const reqs = (caseData && caseData.requirements) || {};
+    return checked('case').map(c => ({ name: c, ...(reqs[c] || { lines: [], error: 'INSTRUCTION.txt has no DEVICE line' }) }));
+}
+function deviceProblems() {
+    if (!requirementsKnown()) return [];
+    const out = [];
+    for (const c of selectedRequirements()) {
+        if (c.error) { out.push(c.name + ': ' + c.error); continue; }
+        for (const req of c.lines) {
+            const reason = unmetReason(req);
+            if (reason) out.push(c.name + ': ' + req.raw + ' — ' + reason);
+        }
+    }
+    return out;
+}
+function preselected(d) {
+    return selectedRequirements().some(c => !c.error && c.lines.some(req => deviceMatches(req, d)));
+}
+// Platforms the selected cases have a DEVICE line for.
+function wantedPlatforms() {
+    const out = new Set();
+    for (const c of selectedRequirements()) for (const req of c.lines) out.add(req.platform);
+    return out;
+}
+
+function attr(s) { return escapeHtml(s || '').replace(/"/g, '&quot;'); }
+const STATE_NAMES = { available: 'Available', shutdown: 'Shut down', booting: 'Booting', booted: 'Booted' };
+function deviceRow(d) {
+    const id = escapeHtml(d.id).replace(/"/g, '&quot;');
+    return '<tr><td class="dt-pick"><input type="checkbox" name="device" value="' + id + '"' +
+        (ticks[d.id] ? ' checked' : '') + ' aria-label="Run on ' + escapeHtml(d.friendly_name || d.id).replace(/"/g, '&quot;') + '"></td>' +
+        '<td class="dt-name" title="' + attr(d.friendly_name && d.friendly_name !== d.id ? d.friendly_name + ' (' + d.id + ')' : d.id) + '">' +
+            escapeHtml(d.friendly_name || d.id) + '</td>' +
+        '<td title="' + attr(d.model || '') + '">' + escapeHtml(d.model || '—') + '</td>' +
+        '<td>' + (deviceKind(d) === 'virtual' ? 'Virtual' : 'Physical') + '</td>' +
+        '<td>' + escapeHtml(STATE_NAMES[d.state] || d.state || '—') + '</td></tr>';
+}
+
+// Re-renders the device tables, the platforms, the problems box and the
+// button. retick: the case selection changed, so the ticks follow the
+// selected cases' DEVICE lines again; otherwise only new devices get one.
+function refreshDevices(retick) {
+    const known = requirementsKnown();
+    for (const d of deviceList) {
+        if (retick || !(d.id in ticks)) ticks[d.id] = known && preselected(d);
+    }
+    for (const p of ['android', 'ios']) {
+        const rows = deviceList.filter(d => d.platform === p);
+        const empty = deviceError ? escapeHtml(deviceError) : 'No ' + PLATFORM_NAMES[p] + ' device on the Mobile Controller.';
+        document.querySelector('#devices-' + p + ' tbody').innerHTML = rows.length
+            ? rows.map(deviceRow).join('') : '<tr><td colspan="5" class="dt-empty">' + empty + '</td></tr>';
+    }
+    // Platforms come from the cases when their DEVICE lines are known.
+    const wanted = wantedPlatforms();
+    for (const cb of document.querySelectorAll('input[name=platform]')) {
+        cb.closest('label').classList.toggle('read-only', known);
+        if (known) {
+            cb.checked = wanted.has(cb.value) && buildablePlatforms.includes(cb.value);
+            cb.disabled = true;
+        } else if (buildablePlatforms.includes(cb.value) && cb.dataset.derived) {
+            cb.disabled = false;
+            cb.checked = true;
+        }
+        if (known) cb.dataset.derived = '1'; else delete cb.dataset.derived;
+    }
+    document.getElementById('platform-derived').hidden = !known;
+    const problems = deviceProblems();
+    document.getElementById('device-problems-list').innerHTML = problems.map(p => '<li>' + escapeHtml(p) + '</li>').join('');
+    document.getElementById('device-problems').hidden = !problems.length;
+    document.getElementById('device-unknown').hidden = !(caseData && !known && caseData.cases && caseData.cases.length);
+    updateStartButton();
+}
+
+function tickedDevices() {
+    const ids = new Set(deviceList.map(d => d.id));
+    return Object.keys(ticks).filter(id => ticks[id] && ids.has(id));
+}
+
+// Build & Test needs a platform to build and, when the cases' DEVICE lines
+// are known, no missing requirement and at least one ticked device.
+function startBlocker() {
+    if (!checked('platform').length) return requirementsKnown() ? 'No selected case has a DEVICE line for a platform this project can build' : 'Pick at least one platform';
+    if (requirementsKnown()) {
+        if (deviceProblems().length) return 'Fix the missing DEVICE requirements first';
+        if (!tickedDevices().length) return 'Tick at least one device';
+    }
+    return '';
+}
+function updateStartButton() {
+    const btn = document.getElementById('start-btn');
+    const blocker = startBlocker();
+    btn.disabled = !buildablePlatforms.length || !!blocker;
+    btn.title = blocker;
+}
+
+document.getElementById('cases').addEventListener('change', () => refreshDevices(true));
+document.getElementById('platforms').addEventListener('change', updateStartButton);
+for (const p of ['android', 'ios']) {
+    document.getElementById('devices-' + p).addEventListener('change', (e) => {
+        if (e.target.name !== 'device') return;
+        ticks[e.target.value] = e.target.checked;
+        updateStartButton();
+    });
+}
+watchDevices(data => {
+    deviceList = data.devices || [];
+    deviceError = data.error || '';
+    refreshDevices(false);
+});
 
 document.getElementById('repo-input').addEventListener('change', loadBranches);
 document.getElementById('branch-input').addEventListener('change', loadCases);
@@ -240,9 +429,11 @@ document.getElementById('build-form').addEventListener('submit', async (e) => {
         branch: document.getElementById('branch-input').value,
         platforms: checked('platform'),
         cases: checked('case'),
+        devices: tickedDevices(),
     };
-    if (!body.platforms.length) { setFormStatus('Pick at least one platform', 'error'); return; }
     if (!body.cases.length) { setFormStatus('Pick at least one test case', 'error'); return; }
+    const blocker = startBlocker();
+    if (blocker) { setFormStatus(blocker, 'error'); return; }
     const btn = document.getElementById('start-btn');
     btn.disabled = true;
     setFormStatus('Starting the build of ' + body.branch + '…');
@@ -258,7 +449,7 @@ document.getElementById('build-form').addEventListener('submit', async (e) => {
     } catch (err) {
         setFormStatus(err.message, 'error');
     } finally {
-        btn.disabled = !buildablePlatforms.length;
+        updateStartButton();
     }
 });
 

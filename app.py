@@ -26,6 +26,7 @@ import viewer_auth as auth
 builds.TOKEN_LOOKUP = auth.plugin_token
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "mt-tests" / "scripts"))
+import device_requirements  # noqa: E402 (the runner's DEVICE line parser, shared)
 
 TEST_DIR = Path(__file__).parent / "Run"
 CONFIG_FILE = TEST_DIR / "config.json"
@@ -142,7 +143,7 @@ def _joined_errors(payload):
 
 def get_controller_devices():
     """Devices the controller serves now. Returns (devices, error), where each
-    device is {"id", "platform", "model"}."""
+    device is {"id", "platform", "kind", "model", "name", "state"}."""
     base = _controller_url()
     if not base:
         return [], _CONTROLLER_UNSET
@@ -192,8 +193,19 @@ def cached_controller_devices():
 
 
 def device_display_name(device):
-    return (load_device_names().get(device["id"]) or device.get("model")
-            or device["id"])
+    """Settings name, else the controller's name (a simulator's or AVD's;
+    phones have none), else the model, else the id."""
+    return (load_device_names().get(device["id"]) or device.get("name")
+            or device.get("model") or device["id"])
+
+
+def device_for_ui(device, names=None):
+    """A controller device for the viewer's pages: plus friendly_name, and
+    match_names (lowercased names a DEVICE line can use for it: id, the
+    controller's name, the friendly name set in Settings)."""
+    names = load_device_names() if names is None else names
+    return {**device, "friendly_name": device_display_name(device),
+            "match_names": device_requirements.match_names(device, names)}
 
 
 def list_devices_for_ui():
@@ -201,7 +213,8 @@ def list_devices_for_ui():
     devices, error = get_controller_devices()
     if error:
         print(f"Error fetching devices: {error}", file=sys.stderr, flush=True)
-    return [{**d, "friendly_name": device_display_name(d)} for d in devices]
+    names = load_device_names()
+    return [device_for_ui(d, names) for d in devices]
 
 
 def controller_device_events():
@@ -232,8 +245,8 @@ def controller_device_events():
 
 def device_event_for_ui(payload):
     """A controller device event with friendly names, for the viewer's pages."""
-    return {"devices": [{**d, "friendly_name": device_display_name(d)}
-                        for d in payload.get("devices") or []],
+    names = load_device_names()
+    return {"devices": [device_for_ui(d, names) for d in payload.get("devices") or []],
             "error": payload.get("error") or _joined_errors(payload)}
 
 
@@ -1189,6 +1202,23 @@ def resolve_run_targets(fields):
         "ios": ios,
         "ios_placeholder": (mode in {"ios", "all"}) and not ios,
     }, None
+
+
+def with_device_requirements(data):
+    """A /api/builds/cases answer plus `requirements` {case: {lines, error}}:
+    each case's DEVICE lines parsed by the runner's parser (lines =
+    [{raw, platform, kind, names}], error = no or a malformed line). Only
+    when the build plugin sent `devices`; without it the requirements are
+    unknown and the form neither preselects nor blocks."""
+    devices = data.get("devices")
+    if isinstance(devices, dict):
+        requirements = {}
+        for case in data.get("cases") or []:
+            values = devices.get(case) or []
+            reqs, error = device_requirements.parse_device_lines(values)
+            requirements[case] = {"lines": reqs, "error": error}
+        data = {**data, "requirements": requirements}
+    return data
 
 
 MT_TESTS_DIR = Path(__file__).parent / "mt-tests"
@@ -2663,6 +2693,8 @@ def get_test_device_videos(run, test_name):
     if isinstance(entries, list):
         for entry in entries:
             device_id = entry.get("id") or ""
+            if isinstance(entry.get("tests"), list) and test_name not in entry["tests"]:
+                continue  # its DEVICE lines don't select this test's case
             device_dir = get_device_run_dir(run, device_id) if device_id else None
             test_status, pending_status, video_rel = (None, None, None)
             if device_dir is not None and device_dir.is_dir():
@@ -3394,7 +3426,7 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
             self._build_call(lambda: _builds().list_branches(repo))
         elif path == "/api/builds/cases":
             repo, ref = params.get("repo", [""])[0], params.get("ref", [""])[0]
-            self._build_call(lambda: _builds().list_cases(repo, ref))
+            self._build_call(lambda: with_device_requirements(_builds().list_cases(repo, ref)))
         elif path == "/api/builds/workflow-template":
             # Deprecated: the build plugins serve per-platform build scripts now.
             cfg = _builds().load_config()
@@ -4059,13 +4091,16 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
         self.send_json(legacy_gitea_settings(result))
 
     def handle_start_build(self):
-        """Start a build: {repo, branch, platforms: [...], cases: [...]}."""
+        """Start a build: {repo, branch, platforms: [...], cases: [...],
+        devices: [ids]}. devices (optional) are the ticked device ids, kept
+        on the record and passed to the run as its devices."""
         data = self._read_json_body()
         if data is None:
             return
         user = (self.auth_user or {}).get("username", "")
         self._build_call(lambda: _builds().create_build(
-            data.get("repo"), data.get("branch"), data.get("platforms"), data.get("cases"), user))
+            data.get("repo"), data.get("branch"), data.get("platforms"), data.get("cases"), user,
+            devices=data.get("devices")))
 
     def _wait_for_new_run_dir(self, existing_names, timeout=15.0):
         """Poll TEST_DIR for a run_N directory that didn't exist before
@@ -4273,6 +4308,11 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
         if "ios" in app_paths:
             cmd += ["--ios-app", str(app_paths["ios"])]
         all_targets = [*targets["android"], *targets.get("ios", [])]
+        if not all_targets and wait_platforms + list(build_failed) and isinstance(known_build, dict):
+            # Platform mode from a Build & Test build: the devices ticked in
+            # its form are the run's devices (none = the cases' DEVICE lines
+            # pick them). Re-checked: they reach the runner's argv.
+            all_targets = [d for d in known_build.get("devices") or [] if sec.valid_device_id(d)]
         if all_targets:
             cmd += ["--device", *all_targets]
         for platform in wait_platforms:

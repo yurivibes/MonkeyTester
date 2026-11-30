@@ -1,0 +1,84 @@
+"""Test helper: a stdlib fake of the Mobile Controller's device listing.
+
+Answers GET /health (api_version 2), GET /devices and GET /devices/events
+(one SSE `devices` event, then keepalives) from DEVICES, a mix of phones,
+simulators and emulators in the shape of the controller's API.md. Every
+other route, e.g. a device action, is 404. Not a test module (no test_
+prefix). Also runnable on its own for a scratch viewer:
+`python3 tests/fake_mobile_controller.py <port>` (loopback only).
+"""
+import json
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+DEVICES = [
+    {"id": "ZA2235GDS8", "platform": "android", "kind": "physical", "model": "moto g power",
+     "name": None, "state": "available"},
+    {"id": "avd-MT_Pixel_9_API_36", "platform": "android", "kind": "emulator",
+     "model": "sdk_gphone64_arm64", "name": "MT_Pixel_9_API_36", "state": "shutdown"},
+    {"id": "00008030-000C50D42EE3802E", "platform": "ios", "kind": "physical",
+     "model": "iPhone SE (iPhone12,8)", "name": "Server\u2019s iPhone", "state": "available"},
+    {"id": "5A1C0F7E-2B3D-4E5F-8A9B-0C1D2E3F4A5B", "platform": "ios", "kind": "simulator",
+     "model": "iPhone 16", "name": "iPhone 16", "state": "booted"},
+    {"id": "6B2D1A8F-3C4E-4F60-9BAC-1D2E3F4A5B6C", "platform": "ios", "kind": "simulator",
+     "model": "iPhone SE (3rd generation)", "name": "iPhone SE (3rd generation)", "state": "shutdown"},
+]
+
+
+class FakeMobileController(BaseHTTPRequestHandler):
+    devices = list(DEVICES)
+
+    def log_message(self, *args):
+        pass
+
+    def reply(self, status, body):
+        data = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        if self.path == "/health":
+            return self.reply(200, {"ok": True, "service": "mobile-controller", "api_version": 2,
+                                    "appium": False, "adb": True, "simctl": True, "emulator": True})
+        if self.path == "/devices":
+            return self.reply(200, {"devices": type(self).devices, "errors": {}})
+        if self.path == "/devices/events":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            try:
+                payload = json.dumps({"devices": type(self).devices, "errors": {}})
+                self.wfile.write(f"event: devices\ndata: {payload}\n\n".encode())
+                self.wfile.flush()
+                while True:
+                    time.sleep(15)
+                    self.wfile.write(b": keepalive\n\n")
+                    self.wfile.flush()
+            except OSError:
+                return
+        return self.reply(404, {"error": {"code": "not_found", "message": "no such route"}})
+
+    def do_POST(self):
+        return self.reply(404, {"error": {"code": "not_found", "message": "no such route"}})
+
+
+def start(devices=None):
+    """Serve on a free loopback port in a thread. Returns (server, url)."""
+    handler = type("Fake", (FakeMobileController,), {"devices": list(devices if devices is not None else DEVICES)})
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, f"http://127.0.0.1:{server.server_address[1]}"
+
+
+if __name__ == "__main__":
+    port = int(sys.argv[1]) if len(sys.argv) > 1 else 8095
+    httpd = ThreadingHTTPServer(("127.0.0.1", port), FakeMobileController)
+    httpd.daemon_threads = True
+    print(f"fake Mobile Controller on http://127.0.0.1:{port}", flush=True)
+    httpd.serve_forever()

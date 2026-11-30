@@ -31,6 +31,9 @@ def default_repos():
         # branch -> {platform: has the script}; branches not listed have both.
         "recipes": {},
         "cases": ["eula", "ios-eula"],
+        # case -> raw DEVICE values, sent as `devices`; None = an older
+        # plugin that doesn't report them.
+        "devices": None,
     }}
 
 
@@ -191,8 +194,11 @@ class FakeBuildPlugin(BaseHTTPRequestHandler):
                 ref = (query.get("ref") or [""])[0]
                 if ref not in info["branches"]:
                     return self.error(404, "not_found", f"branch {ref} not found")
-                return self.reply(200, {"repo": repo, "ref": ref, "cases": sorted(info["cases"]),
-                                        "recipes": cls.recipes_on(info, ref)})
+                body = {"repo": repo, "ref": ref, "cases": sorted(info["cases"]),
+                        "recipes": cls.recipes_on(info, ref)}
+                if info.get("devices") is not None:
+                    body["devices"] = info["devices"]  # raw DEVICE values per case
+                return self.reply(200, body)
         return self.error(404, "not_found", "no route")
 
     def do_POST(self):

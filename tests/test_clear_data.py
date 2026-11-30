@@ -25,14 +25,14 @@ class HeaderParsingTests(unittest.TestCase):
     def test_defaults(self):
         opts, body = core.parse_instruction_options("WAIT: 1\n")
         self.assertEqual(opts, {"mode": "everytime", "clear_data": "everytime",
-                                "reinstall_app": False})
+                                "reinstall_app": False, "device": []})
         self.assertIn("WAIT: 1", body)
 
     def test_both_keys_any_order_with_comments(self):
         opts, body = core.parse_instruction_options(
             "# setup\nCLEAR_DATA: first\n\nMODE: once\nWAIT: 1\n")
         self.assertEqual(opts, {"mode": "once", "clear_data": "first",
-                                "reinstall_app": False})
+                                "reinstall_app": False, "device": []})
         self.assertNotIn("CLEAR_DATA", body)
         self.assertNotIn("MODE", body)
         self.assertEqual(len(core.parse_steps(body.strip().split("\n"))), 1)

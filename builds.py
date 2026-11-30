@@ -57,6 +57,10 @@ PLATFORMS = ("android", "ios")
 REPO_RE = re.compile(r"^(?!\.+/)[A-Za-z0-9_.-]+/(?!\.+$)[A-Za-z0-9_.-]+$")
 BUILD_ID_RE = re.compile(r"^build_[0-9a-f]{12}$")
 CASE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")
+# A Mobile Controller device id (adb serial, UDID, avd-<name>); same rule as
+# security_utils.DEVICE_ID_RE, since the ids reach the runner's argv.
+DEVICE_ID_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z:._-]{3,127}$")
+MAX_BUILD_DEVICES = 100
 # Git refs: no spaces, "..", "//", leading "/", trailing "/" or ".", or the
 # other characters git forbids.
 BRANCH_RE = re.compile(r"^(?!/)(?!.*\.\.)(?!.*//)[^\s~^:?*\[\\\x00-\x1f\x7f]{1,250}(?<![/.])$")
@@ -620,7 +624,8 @@ def settings_branches(repo, plugin=""):
 def list_cases(repo, ref):
     """Test cases on that branch (so the list matches the code being built),
     which build scripts the branch has (recipes) and where they belong
-    (recipe_paths), and the platforms the plugin's host can build."""
+    (recipe_paths), the platforms the plugin's host can build, and each
+    case's DEVICE lines (devices) when the plugin reports them."""
     if not BRANCH_RE.match(ref or ""):
         raise BuildError("invalid branch name", 400)
     cfg = load_config()
@@ -634,6 +639,10 @@ def list_cases(repo, ref):
         raise _relay(e, f"Reading {ref} failed: ") from None
     health = bpc.health_entry(client, timeout=HEALTH_TIMEOUT)
     data["cases"] = [c for c in data["cases"] if CASE_RE.match(c)]
+    if "devices" in data:
+        # The raw DEVICE values of each listed case ([] for a case the
+        # plugin didn't report). No key at all = an older plugin: unknown.
+        data["devices"] = {c: list(data["devices"].get(c) or []) for c in data["cases"]}
     return {**data, "plugin": p["plugin"], "platforms": list(health.get("platforms") or []),
             "recipe_paths": recipe_paths(health), "capabilities": list(health.get("capabilities") or []),
             "forge_label": forge_label(health)}
@@ -700,9 +709,28 @@ def public_build(build):
     return out
 
 
-def create_build(repo, branch, platforms, cases, user=""):
+def normalize_devices(devices):
+    """The Build & Test form's ticked device ids -> a list, in order, without
+    repeats. Raises BuildError(400) for anything that isn't a device id."""
+    if devices is None:
+        return []
+    if not isinstance(devices, list):
+        raise BuildError("devices must be a list of device ids", 400, "bad_request")
+    out = []
+    for dev in devices:
+        if not isinstance(dev, str) or not DEVICE_ID_RE.match(dev):
+            raise BuildError(f"invalid device id {str(dev)[:64]!r}", 400, "bad_request")
+        if dev not in out:
+            out.append(dev)
+    if len(out) > MAX_BUILD_DEVICES:
+        raise BuildError(f"at most {MAX_BUILD_DEVICES} devices", 400, "bad_request")
+    return out
+
+
+def create_build(repo, branch, platforms, cases, user="", devices=None):
     """Validate, record and start a build through the project's plugin.
-    Returns the build record.
+    Returns the build record. devices are the ticked device ids: the run's
+    devices when the build uploads ([] = the cases' DEVICE lines pick them).
 
     A platform the plugin's host can't build is a 400 before anything is
     recorded. A start the plugin refuses (or a plugin that can't be reached)
@@ -723,6 +751,7 @@ def create_build(repo, branch, platforms, cases, user=""):
     bad = [c for c in cases if not CASE_RE.match(c)]
     if bad:
         raise BuildError(f"invalid case name: {bad[0]}", 400)
+    devices = normalize_devices(devices)
     client = plugin_client(cfg, p["plugin"], timeout=30)
     health = bpc.health_entry(client, timeout=HEALTH_TIMEOUT)
     if health.get("ok") and health.get("platforms"):
@@ -735,6 +764,7 @@ def create_build(repo, branch, platforms, cases, user=""):
     build = {
         "id": "build_" + uuid.uuid4().hex[:12],
         "repo": repo, "branch": branch, "platforms": platforms, "cases": cases,
+        "devices": devices,
         "user": user or "", "created": _now(),
         "state": "dispatching", "error": "",
         "plugin": p["plugin"], "forge_label": forge_label(health), "build_ref": None,
