@@ -201,6 +201,14 @@ To run the tests, see [Install → Verify](#verify).
   build's runs attach to it (setup: [Build & Test](#build--test)). The viewer lists devices from the controller, which installs the built app.
 - **Live view:** Android runs show a live MJPEG stream. iOS has no stream, so the
   run page polls a fresh screenshot.
+- **Devices page (`/stream.html`, "Devices" in the sidebar):** pick a device to watch and
+  drive it from the browser. Click or tap = tap, drag = swipe (duration follows the drag,
+  100–2000 ms), hold still for 0.5 s = long-press (duration ≈ hold time). Home/Back/Recents
+  buttons (Back and Recents are Android only), a text box that types into the focused field,
+  and a Screenshot button that downloads `<device>-<timestamp>.png`. Every input goes through
+  `POST /api/device-action/<id>`, which only forwards tap, swipe, long-press, text and
+  keyevent 3/4/187 to the controller. The page shows the controller's MJPEG stream (iOS too,
+  once the controller streams it) and falls back to polling screenshots when there is none.
 - **Press overlay:** every tap and swipe is POSTed to `/api/press-event`
   (fire-and-forget: a dead viewer never breaks a run). The run page draws a fading
   marker at the exact device-pixel position.
@@ -461,6 +469,7 @@ Setup:
 | `.monkeytester/build-android.sh` + `.monkeytester/build-ios.sh` (in the **app repo**) | the per-platform build scripts the plugin runs |
 | `ci/mt-submit/submit.py` | the upload script build plugins run (served at `GET /ci/submit.py`); `--no-wait` exits once the viewer accepted the upload |
 | `test.html` | run detail page: live view + press overlay |
+| `stream.html` | Devices page: live view + remote control (tap, swipe, long-press, keys, text, screenshot) |
 | `mt-tests/scripts/run_on_device.py` | runner CLI |
 | `mt-tests/scripts/test_runner_core.py` | runner core |
 | `mt-tests/scripts/device_requirements.py` | `DEVICE` line parser and device matching (runner and viewer) |

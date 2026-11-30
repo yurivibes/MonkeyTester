@@ -80,7 +80,8 @@ TestViewerHandler (HTTP request handler)
   ├─ POST: /api/run-test (build plugin upload of app + tests for a known build, launch run_on_device.py)
   ├─ POST: /api/config, /api/config/devices
   ├─ Build & Test: /api/config/build*, /api/builds* incl. /log and /cancel (builds.py → build plugins), GET /ci/submit.py
-  ├─ Controller proxies: /devices, /api/devices/events, /stream/{id}, /api/frame/{id}
+  ├─ Controller proxies: /devices, /api/devices/events, /stream/{id}, /api/frame/{id},
+  │                      /api/device-screen/{id}, POST /api/device-action/{id}
   ├─ Health: /health (open), /api/status (each dependency's state)
   └─ Static file serving: /static/<run>/<path>, /convert-video/<run>/<video>
 ```
@@ -153,7 +154,24 @@ reports `recording`, never `passed`. `--case` stores the case name, which
 ## Live View
 
 - **Android:** the page shows `/stream/{id}`, MJPEG proxied from the controller.
-- **iOS:** there is no stream, so the page polls `/api/frame/{id}`.
+- **iOS:** the run page polls `/api/frame/{id}`. The Devices page (`stream.html`) tries
+  `/stream/{id}` first (controllers that stream iOS) and polls `/api/frame/{id}` when the stream
+  fails (older controllers answer 404 `stream_unsupported`, which the proxy turns into a 502).
+
+### Remote control (Devices page)
+
+`stream.html` maps a pointer on the picture to device pixels: the picture's box inside the
+`<img>` (object-fit letterboxing) gives a 0–1 fraction, scaled by the controller's
+`GET /devices/{id}/screen` size (`/api/device-screen/{id}`) when its aspect ratio matches the
+picture, else by `naturalWidth`/`naturalHeight`. Pointer events: < 10 CSS px of travel and
+< 500 ms is a tap, < 10 px held ≥ 500 ms is a long-press (`duration_ms` = hold, 500–5000),
+anything else a swipe (`duration_ms` = drag time, 100–2000). Inputs POST to
+`/api/device-action/{id}`; `app.validate_device_action` allowlists tap, swipe, long-press, text
+(≤ 500 chars) and keyevent 3/4/187, bounds every int, drops unknown keys, and
+`post_device_action` relays to the controller's `POST /devices/{id}/actions` with the controller
+token. Controller errors come back as `{error, code, controller_status}` (400/404/409 kept,
+everything else 502). The route sits behind the same session + same-origin (CSRF) gate as every
+other POST. In polling mode the page fetches a new frame right after each action.
 
 Recordings are made on the controller and downloaded to the run's `outputs/` when they stop.
 
