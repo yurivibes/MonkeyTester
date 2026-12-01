@@ -2868,6 +2868,106 @@ def build_snapshot_bundle(run):
     return buf.getvalue(), len(entries)
 
 
+# ─── The app files a run was started with: Run/run_N/apps/ ───
+# Kept with the run (deleted with it) so test.html's Download menu can offer
+# them, and so they can go to the Devices page app library. One file per
+# platform, stored as <platform><ext>; apps/meta.json keeps the uploaded
+# file names. Runs from before this existed have no apps/ folder.
+
+RUN_APPS_DIR = "apps"
+RUN_APP_EXTS = {"android": (".apk",), "ios": (".ipa", ".zip")}
+RUN_APP_CHUNK = 1024 * 1024
+RUN_APP_ROUTE_RE = re.compile(r"^/api/runs/(run_\d+)/apps/(android|ios)$")
+RUN_APP_LIBRARY_ROUTE_RE = re.compile(r"^/api/runs/(run_\d+)/apps/(android|ios)/library$")
+
+
+def save_run_apps(run, app_paths, filenames=None):
+    """Keep the staged app files (``{platform: Path}``) in the run folder.
+    A hard link when possible (the staging dir is on the same disk and is
+    removed after the run), else a copy. Never raises: a run must start
+    even if its apps can't be kept."""
+    if not run or not RUN_ID_PATTERN.match(run) or not app_paths:
+        return
+    try:
+        dest_dir = sec.safe_join(TEST_DIR / run, RUN_APPS_DIR)
+        dest_dir.mkdir(exist_ok=True)
+        names = {}
+        for platform, src in app_paths.items():
+            ext = os.path.splitext(str(src))[1].lower()
+            if ext not in RUN_APP_EXTS.get(platform, ()):
+                continue
+            dest = dest_dir / f"{platform}{ext}"
+            try:
+                os.link(src, dest)
+            except OSError:
+                shutil.copyfile(src, dest)
+            names[platform] = sanitize_app_filename((filenames or {}).get(platform) or dest.name)
+        sec.write_private_json(dest_dir / "meta.json", {"filenames": names})
+    except Exception as e:
+        print(f"Could not keep the app files of {run}: {e}", flush=True)
+
+
+def run_app_file(run, platform):
+    """Path of the run's kept app file for `platform`, or None."""
+    if not RUN_ID_PATTERN.match(str(run or "")) or platform not in RUN_APP_EXTS:
+        return None
+    for ext in RUN_APP_EXTS[platform]:
+        path = TEST_DIR / run / RUN_APPS_DIR / f"{platform}{ext}"
+        if path.is_file():
+            return path
+    return None
+
+
+def _run_app_download_name(run, platform, path):
+    """<repo>-run_N-<platform><ext>, e.g. TimeAppDemo-run_342-android.apk."""
+    try:
+        repo = str((get_run_metadata(run) or {}).get("repo") or "").rsplit("/", 1)[-1]
+    except (OSError, ValueError, AttributeError):
+        repo = ""
+    repo = re.sub(r"[^A-Za-z0-9._-]", "_", repo).strip("._")[:60]
+    return (f"{repo}-" if repo else "") + f"{run}-{platform}{path.suffix.lower()}"
+
+
+def get_run_downloads(run):
+    """What the run page's Download menu can offer: {snapshots: N, apps:
+    {android|ios: {filename, download_name, size, ext, installable} or None}}.
+    `installable` is false for an iOS .zip: the Devices page takes .ipa only."""
+    _, count = build_snapshot_bundle(run)
+    try:
+        names = json.loads((TEST_DIR / run / RUN_APPS_DIR / "meta.json").read_text()).get("filenames") or {}
+    except (OSError, ValueError, AttributeError):
+        names = {}
+    apps = {}
+    for platform in RUN_APP_EXTS:
+        path = run_app_file(run, platform)
+        if path is None:
+            apps[platform] = None
+            continue
+        ext = path.suffix.lower()
+        apps[platform] = {"filename": names.get(platform) or path.name,
+                          "download_name": _run_app_download_name(run, platform, path),
+                          "size": path.stat().st_size, "ext": ext,
+                          "installable": ext in APP_PLATFORM_BY_EXT}
+    return {"snapshots": count, "apps": apps}
+
+
+def add_run_app_to_library(run, platform, user):
+    """Put the run's app into the Devices page library → (status, body)."""
+    path = run_app_file(run, platform)
+    if path is None:
+        return 404, {"error": "this run has no saved app for that platform"}
+    if path.suffix.lower() not in APP_PLATFORM_BY_EXT:
+        return 400, {"error": "only an .ipa can be installed from the Devices page; "
+                              "this run's iOS app is a .zip"}
+    name = _run_app_download_name(run, platform, path)
+    try:
+        with open(path, "rb") as f:
+            meta = store_app_upload(f, path.stat().st_size, name, user)
+    except AppUploadError as e:
+        return e.status, {"error": e.message}
+    return 200, {"app": meta}
+
+
 TEST_SOURCE_MAX_BYTES = 256 * 1024
 
 
@@ -3613,6 +3713,22 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
             host = self.headers.get("Host", "")
             self.send_json({"run": run, "url": f"http://{host}/test.html?run={run[len('run_'):]}",
                             **get_run_result(run)})
+        elif path.startswith("/api/runs/") and path.endswith("/downloads"):
+            # test.html Download menu: snapshot candidates + the run's apps.
+            run = path[len("/api/runs/"):-len("/downloads")]
+            if not RUN_ID_PATTERN.match(run) or not (TEST_DIR / run).is_dir():
+                self.send_json_status(404, {"error": "run not found"})
+                return
+            self.send_json(get_run_downloads(run))
+        elif RUN_APP_ROUTE_RE.match(path):
+            # The .apk / .ipa a run was started with (kept in Run/run_N/apps/).
+            run, platform = RUN_APP_ROUTE_RE.match(path).groups()
+            app_file = run_app_file(run, platform)
+            if app_file is None:
+                self.send_json_status(404, {"error": "this run has no saved app for that platform"})
+                return
+            self.send_file_stream(app_file, "application/octet-stream",
+                                  _run_app_download_name(run, platform, app_file))
         elif path.startswith("/api/runs/") and path.endswith("/snapshots.zip"):
             run = path[len("/api/runs/"):-len("/snapshots.zip")]
             if not RUN_ID_PATTERN.match(run) or not (TEST_DIR / run).is_dir():
@@ -4357,6 +4473,12 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
         elif parsed.path == "/api/apps":
             # Devices page → Apps: raw .apk/.ipa upload, streamed to disk.
             self.handle_app_upload(parse_qs(parsed.query))
+        elif RUN_APP_LIBRARY_ROUTE_RE.match(parsed.path):
+            # test.html Download menu → "Install on a device": the run's app
+            # goes into the Devices page library (same as an upload there).
+            run, platform = RUN_APP_LIBRARY_ROUTE_RE.match(parsed.path).groups()
+            self.send_json_status(*add_run_app_to_library(
+                run, platform, (self.auth_user or {}).get("username")))
         elif parsed.path.startswith("/api/apps/") and parsed.path.endswith("/install"):
             entry_id = parsed.path[len("/api/apps/"):-len("/install")]
             data = self._read_json_body()
@@ -4886,6 +5008,11 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
             )
             run_id = self._wait_for_new_run_dir(existing, timeout=15.0)
             _PREVIOUS_RUN.update(proc=proc, run_id=run_id)
+
+        # Keep the app files with the run, for test.html's Download menu.
+        # Before _cleanup starts: it removes stage_dir when the run ends.
+        save_run_apps(run_id, app_paths, {k: part["filename"] for k, part in
+                                          (("android", android_app), ("ios", ios_app)) if part})
 
         # Clean up the staged upload once run_on_device.py exits — it only reads
         # from stage_dir at startup, nothing references it afterward. If the run
@@ -5514,6 +5641,17 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def send_file_stream(self, path, content_type, filename):
+        """200 with a file streamed in chunks (apps can be hundreds of MB)."""
+        size = path.stat().st_size
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+        self.send_header("Content-Length", str(size))
+        self.end_headers()
+        with open(path, "rb") as f:
+            shutil.copyfileobj(f, self.wfile, RUN_APP_CHUNK)
 
     def log_message(self, format, *args):
         pass
@@ -6308,7 +6446,6 @@ body:has(#mt-back-btn) .site-brand { margin-left: 50px; }
 .setup-log-btn:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .badge.recording { background: color-mix(in srgb, var(--warn) 15%, transparent); color: var(--warn); border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent); }
 .snapshot-recording { color: var(--warn); font-weight: 600; }
-.snapshot-bundle-btn { margin-left: auto; text-decoration: none; display: inline-block; vertical-align: middle; }
 .snapshot-result { margin-top: 6px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; }
 .snapshot-result.match { border-color: color-mix(in srgb, var(--pass) 40%, transparent); }
 .snapshot-result.mismatch, .snapshot-result.missing, .snapshot-result.error { border-color: color-mix(in srgb, var(--fail) 50%, transparent); }

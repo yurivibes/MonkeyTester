@@ -646,7 +646,33 @@ document.addEventListener('DOMContentLoaded', () => {
     await installApp(entry);
   });
 
-  loadApps();
+  // test.html Download menu → "Install … on a device" opens this page with
+  // ?app=<library id>: say where the app is and pick the device when only
+  // one device of that platform is connected.
+  let pendingApp = new URLSearchParams(location.search).get('app') || '';
+  if (pendingApp) history.replaceState(null, '', location.pathname);
+
+  async function announcePendingApp() {
+    await loadApps();
+    const entry = apps.find(a => a.id === pendingApp);
+    if (!entry) { pendingApp = ''; return; }
+    setAppsStatus(entry.filename + ' is in Recent uploads: choose ' + (entry.platform === 'ios' ? 'an iOS' : 'an Android') +
+      ' device, then press Install & launch.');
+  }
+
+  function pickDeviceForPendingApp() {
+    if (!pendingApp || current) return;
+    const entry = apps.find(a => a.id === pendingApp);
+    if (!entry) return;
+    const fitting = devices.filter(d => d.platform === entry.platform);
+    pendingApp = '';
+    if (fitting.length !== 1) return;
+    select.value = fitting[0].id;
+    select.dispatchEvent(new Event('change'));
+    setAppsStatus(entry.filename + ' is in Recent uploads: press Install & launch to put it on ' + fitting[0].friendly_name + '.');
+  }
+
+  const pendingAppReady = pendingApp ? announcePendingApp() : loadApps();
 
   function renderDevices(update) {
     const selected = select.value;
@@ -678,7 +704,10 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  watchDevices(renderDevices);
+  watchDevices(function(update) {
+    renderDevices(update);
+    if (pendingApp && devices.length) pendingAppReady.then(pickDeviceForPendingApp);
+  });
 });
 </script>
 </body>

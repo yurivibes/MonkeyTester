@@ -294,6 +294,49 @@
     flex-shrink: 0;
 }
 .tdc-empty { color: var(--text-muted); font-size: 0.8rem; }
+/* Download menu in the run meta bar (snapshot baselines, the run's apps) */
+.run-downloads { position: relative; margin-left: auto; }
+.rdl-caret { color: var(--text-muted); font-size: 0.7rem; }
+.rdl-menu {
+    display: none;
+    position: absolute;
+    top: calc(100% + 4px);
+    right: 0;
+    z-index: 40;
+    width: max-content;
+    min-width: 300px;
+    max-width: 380px;
+    padding: 6px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.35);
+}
+.run-downloads.open .rdl-menu { display: block; }
+.rdl-item {
+    appearance: none;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    width: 100%;
+    padding: 7px 10px;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    background: none;
+    color: var(--text);
+    font: inherit;
+    font-size: 0.8rem;
+    text-align: left;
+    text-decoration: none;
+    cursor: pointer;
+}
+.rdl-item:hover:not(.disabled):not(:disabled) { border-color: var(--accent); }
+.rdl-item.disabled, .rdl-item:disabled { opacity: 0.5; cursor: default; }
+.rdl-note { font-size: 0.7rem; color: var(--text-muted); overflow-wrap: anywhere; }
+.rdl-sep { border-top: 1px solid var(--border); margin: 6px 4px; }
+.rdl-status { margin: 4px 10px 0; font-size: 0.72rem; color: var(--text-muted); }
+.rdl-status:empty { display: none; }
+.rdl-status.rdl-error { color: var(--fail); }
 </style>
 </head>
 <body>
@@ -990,6 +1033,100 @@ function getLogsButton(run) {
     return '<button class="btn-secondary" style="margin-left:auto;display:inline-block;vertical-align:middle;" onclick="location.href=\'' + logsUrl + '\'">Logs</button>';
 }
 
+// ── Download menu (run meta bar) ──
+const DL_PLATFORM_LABEL = {android: 'Android app', ios: 'iOS app'};
+
+function dlItem(label, note, href, extra) {
+    const noteHtml = note ? '<span class="rdl-note">' + escapeHtml(note) + '</span>' : '';
+    const body = '<span class="rdl-label">' + label + '</span>' + noteHtml;
+    if (!href) {
+        return '<span class="rdl-item disabled" role="menuitem" aria-disabled="true">' + body + '</span>';
+    }
+    return '<a class="rdl-item" role="menuitem" href="' + href + '"' + (extra || '') + '>' + body + '</a>';
+}
+
+function formatDownloadSize(bytes) {
+    if (bytes >= 1024 * 1024) return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+    if (bytes >= 1024) return Math.round(bytes / 1024) + ' KB';
+    return bytes + ' B';
+}
+
+function renderDownloadMenu(run, dl) {
+    const enc = encodeURIComponent(run);
+    const apps = (dl && dl.apps) || {};
+    const snaps = (dl && dl.snapshots) || 0;
+    let items = dlItem('Snapshot baselines' + (snaps ? ' (' + snaps + ')' : ''),
+        snaps ? 'New or changed captures, laid out as mt-tests/<case>/snapshots/' : 'No new or changed snapshots in this run',
+        snaps ? '/api/runs/' + enc + '/snapshots.zip' : '', ' download');
+    for (const platform of ['android', 'ios']) {
+        const a = apps[platform];
+        const ext = a ? a.ext : (platform === 'android' ? '.apk' : '.ipa');
+        items += dlItem(DL_PLATFORM_LABEL[platform] + ' (' + escapeHtml(ext) + ')',
+            a ? a.filename + ' \u00b7 ' + formatDownloadSize(a.size || 0) : 'Not saved for this run',
+            a ? '/api/runs/' + enc + '/apps/' + platform : '', a ? ' download="' + escapeHtml(a.download_name).replace(/"/g, '&quot;') + '"' : '');
+    }
+    items += '<div class="rdl-sep" role="separator"></div>';
+    for (const platform of ['android', 'ios']) {
+        const a = apps[platform];
+        const note = !a ? 'Not saved for this run'
+            : !a.installable ? 'Only an .ipa can be installed from the Devices page'
+            : 'Adds it to the Devices page app list';
+        if (a && a.installable) {
+            items += '<button type="button" class="rdl-item rdl-install" role="menuitem" data-platform="' + platform + '">' +
+                '<span class="rdl-label">Install ' + DL_PLATFORM_LABEL[platform] + ' on a device</span>' +
+                '<span class="rdl-note">' + escapeHtml(note) + '</span></button>';
+        } else {
+            items += dlItem('Install ' + DL_PLATFORM_LABEL[platform] + ' on a device', note, '');
+        }
+    }
+    return '<div class="run-downloads" data-run="' + escapeHtml(run) + '">' +
+        '<button type="button" class="btn-secondary rdl-toggle" aria-haspopup="menu" aria-expanded="false">Download <span class="rdl-caret">\u25be</span></button>' +
+        '<div class="rdl-menu" role="menu">' + items + '<p class="rdl-status" role="status" aria-live="polite"></p></div></div>';
+}
+
+function closeDownloadMenus(except) {
+    document.querySelectorAll('.run-downloads.open').forEach(function(el) {
+        if (el === except) return;
+        el.classList.remove('open');
+        const t = el.querySelector('.rdl-toggle');
+        if (t) t.setAttribute('aria-expanded', 'false');
+    });
+}
+
+// One delegated listener: the meta bar is re-rendered by loadRun().
+document.addEventListener('click', async function(e) {
+    const menu = e.target.closest('.run-downloads');
+    if (!menu) { closeDownloadMenus(null); return; }
+    const toggle = e.target.closest('.rdl-toggle');
+    if (toggle) {
+        const open = !menu.classList.contains('open');
+        closeDownloadMenus(menu);
+        menu.classList.toggle('open', open);
+        toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+        return;
+    }
+    const install = e.target.closest('.rdl-install');
+    if (!install || install.disabled) return;
+    const status = menu.querySelector('.rdl-status');
+    const platform = install.dataset.platform;
+    install.disabled = true;
+    status.classList.remove('rdl-error');
+    status.textContent = 'Adding the ' + DL_PLATFORM_LABEL[platform] + ' to the Devices page\u2026';
+    try {
+        const res = await fetch('/api/runs/' + encodeURIComponent(menu.dataset.run) + '/apps/' + platform + '/library', {method: 'POST'});
+        const data = await res.json().catch(function() { return {}; });
+        if (!res.ok || !data.app) throw new Error(data.error || ('HTTP ' + res.status));
+        location.href = 'stream.html?app=' + encodeURIComponent(data.app.id);
+    } catch(err) {
+        status.classList.add('rdl-error');
+        status.textContent = 'Could not add the app: ' + err.message;
+        install.disabled = false;
+    }
+});
+document.addEventListener('keydown', function(e) {
+    if (e.key === 'Escape') closeDownloadMenus(null);
+});
+
 async function loadRun() {
     const run = getQueryParam('run');
     if (!run) {
@@ -1073,15 +1210,13 @@ async function loadRun() {
     }
     // Always show a Logs button for every run, even if metadata is missing.
     let logsBtn = getLogsButton(run);
-    // New or changed SNAPSHOT baselines: offer them as a zip to commit in a PR.
+    // Download menu: the run's snapshot candidates and the apps it ran
+    // (always shown; anything this run doesn't have is greyed out).
+    let downloads = null;
     try {
-        const snaps = await fetchJSON('/api/runs/' + encodeURIComponent(run) + '/snapshots.zip?count=1');
-        if (snaps && snaps.count > 0) {
-            logsBtn = '<a class="btn-secondary snapshot-bundle-btn" href="/api/runs/' + encodeURIComponent(run) +
-                '/snapshots.zip" title="New or changed snapshot captures, laid out as mt-tests/&lt;case&gt;/snapshots/. Commit them in a PR to make them the baselines.">' +
-                'New baselines (' + snaps.count + ')</a>' + logsBtn.replace('margin-left:auto;', 'margin-left:8px;');
-        }
+        downloads = await fetchJSON('/api/runs/' + encodeURIComponent(run) + '/downloads');
     } catch(e) {}
+    logsBtn = renderDownloadMenu(run, downloads) + logsBtn.replace('margin-left:auto;', 'margin-left:8px;');
     if (items.length) {
         metaHtml = '<div class="run-meta-bar">' + items.map(i => '<span class="run-meta-item">' + i + '</span>').join('') + logsBtn + '</div>';
     } else {

@@ -79,7 +79,7 @@ baseline, diff}`. `test.html` shows the three images under the step.
 
 A new screen, a new device class or an intended change all fail first. Then:
 
-1. On the run page, **New baselines (N)** downloads a zip of every `missing`, `mismatch` and
+1. On the run page, **Download → Snapshot baselines (N)** downloads a zip of every `missing`, `mismatch` and
    `recorded` capture, laid out as `mt-tests/<case>/snapshots/<platform>/<class>/<name>.png`.
    `<case>` comes from the upload's `case` field (CI sends the folder name). Without it the zip
    uses `CASE`.
