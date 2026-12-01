@@ -330,13 +330,9 @@
     text-decoration: none;
     cursor: pointer;
 }
-.rdl-item:hover:not(.disabled):not(:disabled) { border-color: var(--accent); }
-.rdl-item.disabled, .rdl-item:disabled { opacity: 0.5; cursor: default; }
+.rdl-item:hover:not(.disabled) { border-color: var(--accent); }
+.rdl-item.disabled { opacity: 0.5; cursor: default; }
 .rdl-note { font-size: 0.7rem; color: var(--text-muted); overflow-wrap: anywhere; }
-.rdl-sep { border-top: 1px solid var(--border); margin: 6px 4px; }
-.rdl-status { margin: 4px 10px 0; font-size: 0.72rem; color: var(--text-muted); }
-.rdl-status:empty { display: none; }
-.rdl-status.rdl-error { color: var(--fail); }
 </style>
 </head>
 <body>
@@ -1065,23 +1061,9 @@ function renderDownloadMenu(run, dl) {
             a ? a.filename + ' \u00b7 ' + formatDownloadSize(a.size || 0) : 'Not saved for this run',
             a ? '/api/runs/' + enc + '/apps/' + platform : '', a ? ' download="' + escapeHtml(a.download_name).replace(/"/g, '&quot;') + '"' : '');
     }
-    items += '<div class="rdl-sep" role="separator"></div>';
-    for (const platform of ['android', 'ios']) {
-        const a = apps[platform];
-        const note = !a ? 'Not saved for this run'
-            : !a.installable ? 'Only an .ipa can be installed from the Devices page'
-            : 'Adds it to the Devices page app list';
-        if (a && a.installable) {
-            items += '<button type="button" class="rdl-item rdl-install" role="menuitem" data-platform="' + platform + '">' +
-                '<span class="rdl-label">Install ' + DL_PLATFORM_LABEL[platform] + ' on a device</span>' +
-                '<span class="rdl-note">' + escapeHtml(note) + '</span></button>';
-        } else {
-            items += dlItem('Install ' + DL_PLATFORM_LABEL[platform] + ' on a device', note, '');
-        }
-    }
     return '<div class="run-downloads" data-run="' + escapeHtml(run) + '">' +
         '<button type="button" class="btn-secondary rdl-toggle" aria-haspopup="menu" aria-expanded="false">Download <span class="rdl-caret">\u25be</span></button>' +
-        '<div class="rdl-menu" role="menu">' + items + '<p class="rdl-status" role="status" aria-live="polite"></p></div></div>';
+        '<div class="rdl-menu" role="menu">' + items + '</div></div>';
 }
 
 function closeDownloadMenus(except) {
@@ -1094,34 +1076,14 @@ function closeDownloadMenus(except) {
 }
 
 // One delegated listener: the meta bar is re-rendered by loadRun().
-document.addEventListener('click', async function(e) {
+document.addEventListener('click', function(e) {
     const menu = e.target.closest('.run-downloads');
-    if (!menu) { closeDownloadMenus(null); return; }
     const toggle = e.target.closest('.rdl-toggle');
-    if (toggle) {
-        const open = !menu.classList.contains('open');
-        closeDownloadMenus(menu);
-        menu.classList.toggle('open', open);
-        toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
-        return;
-    }
-    const install = e.target.closest('.rdl-install');
-    if (!install || install.disabled) return;
-    const status = menu.querySelector('.rdl-status');
-    const platform = install.dataset.platform;
-    install.disabled = true;
-    status.classList.remove('rdl-error');
-    status.textContent = 'Adding the ' + DL_PLATFORM_LABEL[platform] + ' to the Devices page\u2026';
-    try {
-        const res = await fetch('/api/runs/' + encodeURIComponent(menu.dataset.run) + '/apps/' + platform + '/library', {method: 'POST'});
-        const data = await res.json().catch(function() { return {}; });
-        if (!res.ok || !data.app) throw new Error(data.error || ('HTTP ' + res.status));
-        location.href = 'stream.html?app=' + encodeURIComponent(data.app.id);
-    } catch(err) {
-        status.classList.add('rdl-error');
-        status.textContent = 'Could not add the app: ' + err.message;
-        install.disabled = false;
-    }
+    if (!menu || !toggle) { closeDownloadMenus(null); return; }
+    const open = !menu.classList.contains('open');
+    closeDownloadMenus(menu);
+    menu.classList.toggle('open', open);
+    toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
 });
 document.addEventListener('keydown', function(e) {
     if (e.key === 'Escape') closeDownloadMenus(null);

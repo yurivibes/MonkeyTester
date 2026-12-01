@@ -1,8 +1,6 @@
 """test.html's Download menu: a run keeps the apps it ran (Run/run_N/apps/),
 GET /api/runs/<run>/downloads lists what can be downloaded, GET
-/api/runs/<run>/apps/<platform> serves an app and POST
-/api/runs/<run>/apps/<platform>/library puts it in the Devices page app
-library."""
+/api/runs/<run>/apps/<platform> serves an app."""
 import json
 import time
 import unittest
@@ -11,7 +9,7 @@ import urllib.request
 import app
 from tests import test_app_api as api
 from tests.test_app_api import ServerCase, request
-from tests.test_app_library import entry_id_of, zip_bytes
+from tests.test_app_library import zip_bytes
 
 
 class RunAppsKeptTests(api.CombinedRunTests):
@@ -37,7 +35,6 @@ class RunAppsKeptTests(api.CombinedRunTests):
         dl = app.get_run_downloads(run)
         self.assertEqual(dl["apps"]["android"]["filename"], "My App.apk")
         self.assertEqual(dl["apps"]["ios"]["filename"], "MyApp.ipa")
-        self.assertTrue(dl["apps"]["ios"]["installable"])
 
 
 for _name in dir(api.CombinedRunTests):
@@ -78,29 +75,16 @@ class RunDownloadsTests(ServerCase):
         self.assertEqual(request(self.port, "GET", f"/api/runs/{run}/apps/ios")[0], 404)
         self.assertEqual(request(self.port, "GET", f"/api/runs/{run}/apps/windows")[0], 404)
 
-    def test_ios_zip_is_downloadable_but_not_installable(self):
+    def test_ios_zip_is_downloadable(self):
         run = self.make_run(apps={"ios.zip": zip_bytes("zip")}, repo="")
         ios = app.get_run_downloads(run)["apps"]["ios"]
-        self.assertEqual((ios["ext"], ios["installable"], ios["download_name"]),
-                         (".zip", False, "run_7-ios.zip"))
-        status, _, body = request(self.port, "POST", f"/api/runs/{run}/apps/ios/library")
-        self.assertEqual(status, 400)
-        self.assertIn(".ipa", body["error"])
+        self.assertEqual((ios["ext"], ios["download_name"]), (".zip", "run_7-ios.zip"))
+        self.assertEqual(request(self.port, "GET", f"/api/runs/{run}/apps/ios")[0], 200)
 
-    def test_install_on_a_device_adds_the_app_to_the_library(self):
-        ipa = zip_bytes("lib")
-        run = self.make_run(apps={"ios.ipa": ipa})
-        status, _, body = request(self.port, "POST", f"/api/runs/{run}/apps/ios/library")
-        self.assertEqual(status, 200, body)
-        self.assertEqual(body["app"]["id"], entry_id_of(ipa))
-        self.assertEqual(body["app"]["platform"], "ios")
-        self.assertEqual(body["app"]["filename"], "TimeAppDemo-run_7-ios.ipa")
-        listed = request(self.port, "GET", "/api/apps")[2]["apps"]
-        self.assertEqual([a["id"] for a in listed], [entry_id_of(ipa)])
-        # Again: the same bytes refresh the entry instead of adding one.
-        request(self.port, "POST", f"/api/runs/{run}/apps/ios/library")
-        self.assertEqual(len(request(self.port, "GET", "/api/apps")[2]["apps"]), 1)
-        self.assertEqual(request(self.port, "POST", f"/api/runs/{run}/apps/android/library")[0], 404)
+    def test_there_is_no_library_route(self):
+        run = self.make_run(apps={"ios.ipa": zip_bytes("lib")})
+        self.assertEqual(request(self.port, "POST", f"/api/runs/{run}/apps/ios/library")[0], 404)
+        self.assertFalse((self.runs / "apps").exists())
 
     def test_apps_go_with_the_run_when_it_is_deleted(self):
         run = self.make_run(apps={"android.apk": zip_bytes("del")})

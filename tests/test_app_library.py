@@ -1,11 +1,13 @@
-"""The Devices page's app library: GET/POST /api/apps, DELETE /api/apps/<id>,
-POST /api/apps/<id>/install (install, then launch through the Mobile
-Controller — tests/fake_mobile_controller.py here)."""
+"""The Devices page's Upload app: POST /api/apps stages the file, POST
+/api/apps/<id>/install installs then launches it through the Mobile
+Controller (tests/fake_mobile_controller.py here) and deletes the staged
+upload. There is no list of recent uploads."""
 import hashlib
 import http.client
 import io
 import json
 import os
+import time
 import unittest
 import zipfile
 from unittest.mock import patch
@@ -77,31 +79,23 @@ class AppLibraryCase(ServerCase):
         self.assertEqual(status, 200, body)
         return body["app"]
 
-    def set_times(self, entry_id, uploaded_at, last_installed_at=None):
-        meta_file = self.runs / "apps" / entry_id / "meta.json"
-        meta = json.loads(meta_file.read_text())
-        meta["uploaded_at"], meta["last_installed_at"] = uploaded_at, last_installed_at
-        meta_file.write_text(json.dumps(meta))
-
     def apps(self):
-        status, _, body = request(self.port, "GET", "/api/apps")
-        self.assertEqual(status, 200)
-        return body["apps"]
+        """Ids of the staged uploads on disk."""
+        root = self.runs / "apps"
+        return sorted(p.name for p in root.iterdir()) if root.is_dir() else []
 
 
 class UploadTests(AppLibraryCase):
     def test_upload_stores_file_and_meta(self):
         data = zip_bytes()
         meta = self.stored(data, "../My%20App.apk")
-        entry = self.runs / "apps" / entry_id_of(data)
-        self.assertEqual(meta["id"], entry_id_of(data))
+        entry = self.runs / "apps" / meta["id"]
+        self.assertRegex(meta["id"], r"^[0-9a-f]{16}$")
         self.assertEqual(meta["filename"], "My App.apk")
         self.assertEqual(meta["platform"], "android")
         self.assertEqual(meta["size"], len(data))
         self.assertEqual(meta["sha256"], hashlib.sha256(data).hexdigest())
         self.assertEqual(meta["uploaded_by"], "tester")
-        self.assertIsNone(meta["app_id"])
-        self.assertIsNone(meta["last_installed_at"])
         self.assertTrue(meta["uploaded_at"].endswith("Z"))
         self.assertEqual((entry / "app.apk").read_bytes(), data)
         self.assertEqual(json.loads((entry / "meta.json").read_text()), meta)
@@ -114,15 +108,11 @@ class UploadTests(AppLibraryCase):
         self.assertEqual(meta["platform"], "ios")
         self.assertTrue((self.runs / "apps" / meta["id"] / "app.ipa").is_file())
 
-    def test_same_bytes_are_stored_once_and_refreshed(self):
+    def test_each_upload_is_its_own_entry(self):
         data = zip_bytes()
-        first = self.stored(data, "old.apk")
-        self.set_times(first["id"], "2020-01-01T00:00:00.000Z")
-        second = self.stored(data, "new.apk")
-        self.assertEqual(second["id"], first["id"])
-        self.assertEqual(second["filename"], "new.apk")
-        self.assertGreater(second["uploaded_at"], "2020-01-01T00:00:00.000Z")
-        self.assertEqual(len(self.apps()), 1)
+        first, second = self.stored(data, "a.apk"), self.stored(data, "b.apk")
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertEqual(self.apps(), sorted([first["id"], second["id"]]))
 
     def test_bad_extension_is_400(self):
         for name in ("app.zip", "app", "app.apk.exe", None):
@@ -166,29 +156,24 @@ class UploadTests(AppLibraryCase):
         status, _ = self.upload(b"", "app.apk")
         self.assertEqual(status, 400)
 
-    def test_prune_keeps_the_newest_ten(self):
-        ids = []
-        for i in range(app.APP_LIBRARY_MAX):
-            meta = self.stored(zip_bytes(str(i)))
-            ids.append(meta["id"])
-            self.set_times(meta["id"], f"2026-01-{i + 1:02d}T00:00:00.000Z")
-        # The oldest upload was installed recently, so the second-oldest goes.
-        self.set_times(ids[0], "2026-01-01T00:00:00.000Z", "2026-02-01T00:00:00.000Z")
-        newest = self.stored(zip_bytes("new"))
-        left = {m["id"] for m in self.apps()}
-        self.assertEqual(len(left), app.APP_LIBRARY_MAX)
-        self.assertIn(newest["id"], left)
-        self.assertIn(ids[0], left)
-        self.assertNotIn(ids[1], left)
-        self.assertFalse((self.runs / "apps" / ids[1]).exists())
+    def test_uploads_never_installed_are_pruned_after_an_hour(self):
+        old = self.stored(zip_bytes("old"))
+        (self.runs / "apps" / ".staging-leftover").mkdir()
+        past = time.time() - app.APP_STAGE_MAX_SECS - 60
+        for name in (old["id"], ".staging-leftover"):
+            os.utime(self.runs / "apps" / name, (past, past))
+        fresh = self.stored(zip_bytes("fresh"))
+        self.assertEqual(self.apps(), [fresh["id"]])
+        past = time.time() - app.APP_STAGE_MAX_SECS - 60
+        os.utime(self.runs / "apps" / fresh["id"], (past, past))
+        app.prune_stale_app_uploads()  # what startup runs
+        self.assertEqual(self.apps(), [])
 
     def test_login_and_same_origin_are_required(self):
         status, _ = self.upload(zip_bytes(), auth=False)
         self.assertEqual(status, 401)
         status, _ = self.upload(zip_bytes(), headers={"Origin": "http://evil.example"})
         self.assertEqual(status, 403)
-        status, _, _ = request(self.port, "GET", "/api/apps", auth=False)
-        self.assertEqual(status, 401)
         self.assertEqual(self.apps(), [])
 
 
@@ -197,51 +182,14 @@ def sec_json_limit():
     return sec.MAX_JSON_BODY_BYTES
 
 
-class ListAndDeleteTests(AppLibraryCase):
-    def test_list_is_newest_first_by_upload_or_install(self):
-        a = self.stored(zip_bytes("a"))
-        b = self.stored(zip_bytes("b"))
-        c = self.stored(zip_bytes("c"))
-        self.set_times(a["id"], "2026-01-01T00:00:00.000Z", "2026-03-01T00:00:00.000Z")
-        self.set_times(b["id"], "2026-02-01T00:00:00.000Z")
-        self.set_times(c["id"], "2026-01-15T00:00:00.000Z")
-        self.assertEqual([m["id"] for m in self.apps()], [a["id"], b["id"], c["id"]])
-
-    def test_list_ignores_junk_in_the_folder(self):
+class NoListTests(AppLibraryCase):
+    def test_there_is_no_list_and_no_delete_route(self):
         meta = self.stored(zip_bytes())
-        (self.runs / "apps" / ".staging-x").mkdir()
-        (self.runs / "apps" / "0123456789abcdef").mkdir()  # no meta.json
-        (self.runs / "apps" / "notes.txt").write_text("x")
-        self.assertEqual([m["id"] for m in self.apps()], [meta["id"]])
+        self.assertEqual(request(self.port, "GET", "/api/apps")[0], 404)
+        self.assertEqual(request(self.port, "DELETE", f"/api/apps/{meta['id']}")[0], 404)
+        self.assertEqual(self.apps(), [meta["id"]])
 
-    def test_delete(self):
-        meta = self.stored(zip_bytes())
-        status, _, body = request(self.port, "DELETE", f"/api/apps/{meta['id']}")
-        self.assertEqual((status, body), (200, {"ok": True}))
-        self.assertFalse((self.runs / "apps" / meta["id"]).exists())
-        self.assertEqual(self.apps(), [])
-        status, _, _ = request(self.port, "DELETE", f"/api/apps/{meta['id']}")
-        self.assertEqual(status, 404)
-
-    def test_delete_bad_ids_are_404(self):
-        self.stored(zip_bytes())
-        for bad in ("ABCDEF0123456789", "0123", "..", "%2e%2e", "0123456789abcdef0",
-                    "apps", "0123456789abcdeg"):
-            status, _, _ = request(self.port, "DELETE", f"/api/apps/{bad}")
-            self.assertIn(status, (400, 404), bad)
-        self.assertEqual(len(self.apps()), 1)
-        self.assertTrue((self.runs / "run_1").is_dir())
-
-    def test_delete_needs_login_and_same_origin(self):
-        meta = self.stored(zip_bytes())
-        status, _, _ = request(self.port, "DELETE", f"/api/apps/{meta['id']}", auth=False)
-        self.assertEqual(status, 401)
-        status, _, _ = request(self.port, "DELETE", f"/api/apps/{meta['id']}",
-                               headers={"Origin": "http://evil.example"})
-        self.assertEqual(status, 403)
-        self.assertEqual(len(self.apps()), 1)
-
-    def test_the_library_is_not_a_run(self):
+    def test_the_staging_dir_is_not_a_run(self):
         self.stored(zip_bytes())
         names = [r["name"] for r in self.get_json("/api/runs")]
         self.assertIn("run_1", names)
@@ -269,9 +217,11 @@ class InstallTests(AppLibraryCase):
                          (PHONE, data, "application/octet-stream", "ctl-token"))
         self.assertEqual(self.fake.actions,
                          [(PHONE, {"action": "launch", "bundle_id": "com.example.app"}, "ctl-token")])
-        saved = self.apps()[0]
-        self.assertEqual((saved["app_id"], saved["app_name"]), ("com.example.app", "Example"))
-        self.assertTrue(saved["last_installed_at"])
+        # Installed: the staged upload is gone and can't be installed again.
+        self.assertEqual(self.apps(), [])
+        status, _, body = self.install(meta["id"], {"device": PHONE})
+        self.assertEqual(status, 404)
+        self.assertIn("upload it again", body["error"])
 
     def test_launch_false_installs_only(self):
         meta = self.stored(zip_bytes())
@@ -299,15 +249,6 @@ class InstallTests(AppLibraryCase):
         self.assertEqual((body["app_id"], body["app_name"], body["launched"]), (None, None, False))
         self.assertEqual(self.fake.actions, [])
 
-    def test_known_app_id_is_used_when_the_controller_reports_none(self):
-        meta = self.stored(zip_bytes())
-        self.install(meta["id"], {"device": PHONE})  # learns com.example.app
-        self.fake.actions.clear()
-        self.fake.app_reply = (200, {"ok": True, "app_id": None, "app_name": None})
-        _, _, body = self.install(meta["id"], {"device": PHONE})
-        self.assertEqual((body["app_id"], body["launched"]), ("com.example.app", True))
-        self.assertEqual(self.fake.actions[0][1], {"action": "launch", "bundle_id": "com.example.app"})
-
     def test_launch_failure_keeps_the_install_ok(self):
         self.fake.action_reply = (409, {"error": {"code": "locked", "message": "device is locked"}})
         meta = self.stored(zip_bytes())
@@ -320,6 +261,7 @@ class InstallTests(AppLibraryCase):
         apk = self.stored(zip_bytes("a"), "a.apk")
         ipa = self.stored(zip_bytes("i"), "i.ipa")
         status, _, body = self.install(apk["id"], {"device": IPHONE})
+        self.assertEqual(self.apps(), [ipa["id"]])  # any answer ends the upload
         self.assertEqual((status, body), (400, {"error": "an .apk installs on Android devices only"}))
         status, _, body = self.install(ipa["id"], {"device": PHONE})
         self.assertEqual((status, body), (400, {"error": "an .ipa installs on iOS devices only"}))
@@ -332,8 +274,8 @@ class InstallTests(AppLibraryCase):
         self.assertEqual(self.fake.installs, [])
 
     def test_bad_device_id_is_400_and_unknown_entry_404(self):
-        meta = self.stored(zip_bytes())
         for bad in ("", "../x", "a b", None, 5):
+            meta = self.stored(zip_bytes())
             status, _, _ = self.install(meta["id"], {"device": bad})
             self.assertEqual(status, 400, bad)
         status, _, _ = self.install("0123456789abcdef", {"device": PHONE})
@@ -343,15 +285,15 @@ class InstallTests(AppLibraryCase):
         self.assertEqual(self.fake.installs, [])
 
     def test_controller_errors_map_like_device_actions(self):
-        meta = self.stored(zip_bytes())
         for upstream, expected in ((400, 400), (409, 409), (413, 413), (500, 502)):
+            meta = self.stored(zip_bytes())
             self.fake.app_reply = (upstream, {"error": {"code": "x", "message": f"failed {upstream}"}})
             status, _, body = self.install(meta["id"], {"device": PHONE})
             self.assertEqual(status, expected, upstream)
             self.assertEqual(body["error"], f"failed {upstream}")
             self.assertEqual(body["code"], "x")
         self.assertEqual(self.fake.actions, [])
-        self.assertIsNone(self.apps()[0]["last_installed_at"])
+        self.assertEqual(self.apps(), [])  # a failed install deletes the upload too
 
     def test_controller_unset_is_502(self):
         os.environ["CONTROLLER_URL"] = ""
@@ -366,6 +308,7 @@ class InstallTests(AppLibraryCase):
                                {"device": PHONE}, auth=False)
         self.assertEqual(status, 401)
         self.assertEqual(self.fake.installs, [])
+        self.assertEqual(self.apps(), [meta["id"]])  # not signed in: nothing happened
 
 
 if __name__ == "__main__":

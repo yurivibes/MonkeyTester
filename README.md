@@ -212,21 +212,19 @@ To run the tests, see [Install → Verify](#verify).
 - **Apps (Devices page):** **Upload app** sends an `.apk` (Android) or `.ipa` (iOS) to the
   viewer, which installs it on the selected device through the controller and launches it.
   The page refuses a file whose type doesn't fit the selected device before sending anything.
-  The viewer keeps the last 10 uploads in `Run/apps/` (**Recent uploads**, filtered to the
-  device's platform) so the same file can go to another device with **Install & launch**, or be
-  dropped with **Remove**. Launching needs a Mobile Controller that reports the app's ID
-  (`app_id` in its install answer); with an older controller the app is installed but not
-  launched, and the status line says so. Routes (any signed-in user, same-origin writes):
+  The viewer doesn't keep the file: it is deleted once the install call answers (to install
+  again, upload again), and an upload never installed is deleted after an hour. A run's own
+  `.apk`/`.ipa` can be downloaded from its run page (**Download** menu). Launching needs a
+  Mobile Controller that reports the app's ID (`app_id` in its install answer); with an older
+  controller the app is installed but not launched, and the status line says so. Routes (any
+  signed-in user, same-origin writes):
 
   | Method | Path | What it does |
   |---|---|---|
-  | GET | `/api/apps` | `{"apps": [meta, ...]}`, newest first by upload or last install |
-  | POST | `/api/apps?filename=<name>` | Raw body (`application/octet-stream`, `Content-Length` required), streamed to disk. `.apk`/`.ipa` only and the body must be a zip, else 400; over `MT_MAX_UPLOAD_MB` 413. The same bytes again refresh the existing entry. → `{"app": meta}` |
-  | DELETE | `/api/apps/<entry_id>` | Removes the entry → `{"ok": true}`; 404 if unknown |
-  | POST | `/api/apps/<entry_id>/install` | `{"device": "<id>", "launch": true}` → `{ok, installed, app_id, app_name, launched, launch_error}`. 404 unknown entry or device not connected, 400 platform mismatch, controller errors as for `/api/device-action` (400/404/409/413 kept, else 502). A failed launch doesn't fail the install |
+  | POST | `/api/apps?filename=<name>` | Raw body (`application/octet-stream`, `Content-Length` required), streamed to disk. `.apk`/`.ipa` only and the body must be a zip, else 400; over `MT_MAX_UPLOAD_MB` 413. → `{"app": meta}` |
+  | POST | `/api/apps/<entry_id>/install` | `{"device": "<id>", "launch": true}` → `{ok, installed, app_id, app_name, launched, launch_error}`. 404 unknown entry (or already installed) or device not connected, 400 platform mismatch, controller errors as for `/api/device-action` (400/404/409/413 kept, else 502). A failed launch doesn't fail the install. The upload is deleted either way |
 
-  `meta` is `{id (16 hex of the sha256), filename, platform, size, sha256, uploaded_at,
-  uploaded_by, app_id, app_name, last_installed_at}`.
+  `meta` is `{id (16 random hex), filename, platform, size, sha256, uploaded_at, uploaded_by}`.
 - **Press overlay:** every tap and swipe is POSTed to `/api/press-event`
   (fire-and-forget: a dead viewer never breaks a run). The run page draws a fading
   marker at the exact device-pixel position.
