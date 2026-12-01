@@ -3,8 +3,8 @@
 Answers GET /health (api_version 2), GET /devices and GET /devices/events
 (one SSE `devices` event, then keepalives) from DEVICES, a mix of phones,
 simulators and emulators in the shape of the controller's API.md, and
-POST /devices/<id>/actions (recorded; see do_POST). Every other route is
-404. Not a test module (no test_
+POST /devices/<id>/actions and POST /devices/<id>/apps (both recorded; see
+do_POST). Every other route is 404. Not a test module (no test_
 prefix). Also runnable on its own for a scratch viewer:
 `python3 tests/fake_mobile_controller.py <port>` (loopback only).
 """
@@ -28,10 +28,16 @@ DEVICES = [
 ]
 
 
+APP_ID = "com.example.app"  # what POST /devices/<id>/apps reports by default
+APP_NAME = "Example"
+
+
 class FakeMobileController(BaseHTTPRequestHandler):
     devices = list(DEVICES)
     actions = []         # POST /devices/<id>/actions as (id, payload, token)
     action_reply = None  # (status, body) to answer actions with; None = ok
+    installs = []        # POST /devices/<id>/apps as (id, body bytes, content type, token)
+    app_reply = None     # (status, body) to answer installs with; None = ok + APP_ID/APP_NAME
 
     def log_message(self, *args):
         pass
@@ -84,15 +90,33 @@ class FakeMobileController(BaseHTTPRequestHandler):
                                                   "message": f"no device {parts[2]}"}})
             status, body = type(self).action_reply or (200, {"ok": True, "value": None})
             return self.reply(status, body)
+        # POST /devices/<id>/apps (install, raw body): recorded in `installs`
+        # as (id, body, Content-Type, X-Controller-Token), answered with
+        # `app_reply` ((status, body); default {ok, platform, app_id: APP_ID,
+        # app_name: APP_NAME}). Unknown ids are 404.
+        if len(parts) == 4 and parts[1] == "devices" and parts[3] == "apps":
+            length = int(self.headers.get("Content-Length") or 0)
+            data = self.rfile.read(length)
+            type(self).installs.append((parts[2], data, self.headers.get("Content-Type"),
+                                        self.headers.get("X-Controller-Token")))
+            device = next((d for d in type(self).devices if d["id"] == parts[2]), None)
+            if device is None:
+                return self.reply(404, {"error": {"code": "unknown_device",
+                                                  "message": f"no device {parts[2]}"}})
+            status, body = type(self).app_reply or (200, {"ok": True, "platform": device["platform"],
+                                                          "app_id": APP_ID, "app_name": APP_NAME})
+            return self.reply(status, body)
         return self.reply(404, {"error": {"code": "not_found", "message": "no such route"}})
 
 
 def start(devices=None):
     """Serve on a free loopback port in a thread. Returns (server, url).
     The handler class (server.RequestHandlerClass) has its own `actions`
-    list and `action_reply`, so tests can read and steer device actions."""
+    and `installs` lists and `action_reply`/`app_reply`, so tests can read
+    and steer device actions and app installs."""
     handler = type("Fake", (FakeMobileController,), {"devices": list(devices if devices is not None else DEVICES),
-                                                     "actions": [], "action_reply": None})
+                                                     "actions": [], "action_reply": None,
+                                                     "installs": [], "app_reply": None})
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()

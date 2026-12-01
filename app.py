@@ -359,21 +359,311 @@ def post_device_action(device_id, payload):
             raise ValueError("the controller answered with non-object JSON")
         return 200, {"ok": bool(body.get("ok", True)), "value": body.get("value")}
     except urllib.error.HTTPError as e:
-        try:
-            err = json.loads(e.read().decode() or "{}").get("error")
-        except (ValueError, AttributeError):
-            err = None
-        if isinstance(err, dict):
-            message, code = str(err.get("message") or ""), err.get("code")
-        else:
-            message, code = (str(err) if err else ""), None
-        out = {"error": message or f"the Mobile Controller answered HTTP {e.code}",
-               "controller_status": e.code}
-        if isinstance(code, str):
-            out["code"] = code
-        return (e.code if e.code in (400, 404, 409) else 502), out
+        return _controller_http_error(e, (400, 404, 409))
     except Exception as e:
         return 502, {"error": f"Mobile Controller unreachable at {base}: {e}"}
+
+
+def _controller_http_error(e, passed_through):
+    """(status, {error, controller_status, code?}) for a controller HTTPError:
+    the message from its {"error": {"message", "code"}} body (or a bare
+    string error); statuses in `passed_through` are kept, the rest are 502."""
+    try:
+        err = json.loads(e.read().decode() or "{}").get("error")
+    except (ValueError, AttributeError, OSError):
+        err = None
+    finally:
+        e.close()
+    if isinstance(err, dict):
+        message, code = str(err.get("message") or ""), err.get("code")
+    else:
+        message, code = (str(err) if err else ""), None
+    out = {"error": message or f"the Mobile Controller answered HTTP {e.code}",
+           "controller_status": e.code}
+    if isinstance(code, str):
+        out["code"] = code
+    return (e.code if e.code in passed_through else 502), out
+
+
+# ─── App library (Devices page → Apps): Run/apps/<entry_id>/ ───
+# Recent .apk/.ipa uploads, kept so the same file can be installed on
+# another device without uploading it again. Each entry holds the file
+# under a fixed name (app.apk / app.ipa) plus meta.json; entry_id is the
+# first 16 hex chars of the file's sha256.
+
+APP_LIBRARY_MAX = 10
+APP_ENTRY_ID_RE = re.compile(r"[0-9a-f]{16}")
+APP_PLATFORM_BY_EXT = {".apk": "android", ".ipa": "ios"}
+APP_EXT_BY_PLATFORM = {v: k for k, v in APP_PLATFORM_BY_EXT.items()}
+APP_ZIP_MAGIC = b"PK\x03\x04"
+APP_INSTALL_TIMEOUT_SECS = 900  # an iOS install (signing, copy) can take minutes
+APP_UPLOAD_CHUNK = 1024 * 1024
+APP_FILENAME_MAX = 200
+APP_NAME_MAX = 200
+APP_NO_ID_LAUNCH_ERROR = ("the Mobile Controller did not report the app ID; "
+                          "update it to launch apps automatically")
+_APPS_LOCK = threading.Lock()  # every meta.json read-modify-write and prune
+
+
+def apps_dir():
+    """The library root. Follows TEST_DIR (tests point it at a scratch Run/).
+    Not a run_N name, so run listings and run routes never see it."""
+    return TEST_DIR / "apps"
+
+
+def _utc_now_iso():
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def sanitize_app_filename(raw):
+    """The display name for an upload: the basename of `raw` with anything
+    but letters, digits, space and ._-+() replaced by '_', capped. Never used
+    as a path (the file is stored as app.apk / app.ipa)."""
+    name = re.split(r"[\\/]", str(raw or ""))[-1].strip()
+    name = re.sub(r"[^A-Za-z0-9 ._+()-]", "_", name).strip(" .")
+    if len(name) > APP_FILENAME_MAX:
+        stem, dot, ext = name.rpartition(".")
+        name = (stem[:APP_FILENAME_MAX - len(ext) - 1] + dot + ext) if dot and len(ext) <= 8 \
+            else name[:APP_FILENAME_MAX]
+    return name
+
+
+def app_platform_for_filename(name):
+    """'android' for .apk, 'ios' for .ipa, else None."""
+    return APP_PLATFORM_BY_EXT.get(os.path.splitext(name or "")[1].lower())
+
+
+def _app_recency(meta):
+    return max(meta.get("uploaded_at") or "", meta.get("last_installed_at") or "")
+
+
+def _app_entry_dir(entry_id):
+    """Run/apps/<entry_id> for a well-formed id (may not exist), else None."""
+    if not isinstance(entry_id, str) or not APP_ENTRY_ID_RE.fullmatch(entry_id):
+        return None
+    try:
+        return sec.safe_join(apps_dir(), entry_id)
+    except sec.UnsafePath:
+        return None
+
+
+def load_app_entry(entry_id):
+    """The entry's meta dict, or None when unknown or unreadable."""
+    entry = _app_entry_dir(entry_id)
+    if entry is None or not entry.is_dir():
+        return None
+    try:
+        meta = json.loads((entry / "meta.json").read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(meta, dict) or meta.get("id") != entry_id \
+            or meta.get("platform") not in APP_EXT_BY_PLATFORM:
+        return None
+    return meta
+
+
+def app_entry_file(meta):
+    """Path of the entry's stored app file."""
+    return sec.safe_join(apps_dir(), meta["id"], "app" + APP_EXT_BY_PLATFORM[meta["platform"]])
+
+
+def _save_app_meta(meta):
+    sec.write_private_json(sec.safe_join(apps_dir(), meta["id"], "meta.json"), meta)
+
+
+def list_app_entries():
+    """Every valid entry's meta, newest first by max(uploaded_at, last_installed_at)."""
+    root = apps_dir()
+    if not root.is_dir():
+        return []
+    entries = []
+    for d in root.iterdir():
+        if d.is_dir() and APP_ENTRY_ID_RE.fullmatch(d.name):
+            meta = load_app_entry(d.name)
+            if meta:
+                entries.append(meta)
+    entries.sort(key=_app_recency, reverse=True)
+    return entries
+
+
+def _prune_app_library(keep_id=None):
+    """Drop the oldest entries beyond APP_LIBRARY_MAX (never `keep_id`).
+    Call with _APPS_LOCK held."""
+    entries = list_app_entries()
+    extra = len(entries) - APP_LIBRARY_MAX
+    for meta in reversed(entries):
+        if extra <= 0:
+            break
+        if meta["id"] == keep_id:
+            continue
+        shutil.rmtree(sec.safe_join(apps_dir(), meta["id"]), ignore_errors=True)
+        extra -= 1
+
+
+class AppUploadError(Exception):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+        self.message = message
+
+
+def store_app_upload(stream, length, filename, user):
+    """Stream `length` bytes from `stream` into the library and return the
+    entry's meta. The bytes go to a staging dir inside Run/apps/ that is
+    renamed in once complete, so a partial upload never shows up as an
+    entry. Same sha256 as an existing entry: that entry is refreshed
+    (uploaded_at, filename) instead of storing the file twice. Raises
+    AppUploadError (400: bad extension, not a zip, short body)."""
+    shown = sanitize_app_filename(filename)
+    platform = app_platform_for_filename(shown)
+    if not platform:
+        raise AppUploadError(400, "choose an .apk (Android) or .ipa (iOS) file")
+    root = apps_dir()
+    root.mkdir(parents=True, exist_ok=True)
+    staging = sec.safe_join(root, f".staging-{uuid.uuid4().hex}")
+    staging.mkdir()
+    try:
+        target = staging / ("app" + APP_EXT_BY_PLATFORM[platform])
+        digest, head, left = hashlib.sha256(), b"", length
+        with open(target, "wb") as f:
+            while left > 0:
+                chunk = stream.read(min(APP_UPLOAD_CHUNK, left))
+                if not chunk:
+                    raise AppUploadError(400, "the upload ended early")
+                if len(head) < len(APP_ZIP_MAGIC):
+                    head += chunk[:len(APP_ZIP_MAGIC) - len(head)]
+                    if len(head) >= len(APP_ZIP_MAGIC) and head != APP_ZIP_MAGIC:
+                        raise AppUploadError(400, "the file is not an app package (.apk and .ipa "
+                                                  "files are zip archives)")
+                digest.update(chunk)
+                f.write(chunk)
+                left -= len(chunk)
+        if head != APP_ZIP_MAGIC:
+            raise AppUploadError(400, "the file is not an app package (.apk and .ipa "
+                                      "files are zip archives)")
+        sha = digest.hexdigest()
+        entry_id = sha[:16]
+        now = _utc_now_iso()
+        with _APPS_LOCK:
+            existing = load_app_entry(entry_id)
+            if existing and existing.get("sha256") == sha and existing["platform"] == platform:
+                existing["uploaded_at"] = now
+                existing["filename"] = shown
+                _save_app_meta(existing)
+                return existing
+            meta = {"id": entry_id, "filename": shown, "platform": platform, "size": length,
+                    "sha256": sha, "uploaded_at": now, "uploaded_by": user or "",
+                    "app_id": None, "app_name": None, "last_installed_at": None}
+            sec.write_private_json(staging / "meta.json", meta)
+            entry = sec.safe_join(root, entry_id)
+            if entry.exists():  # unreadable leftover, or the same bytes as another platform
+                shutil.rmtree(entry)
+            os.rename(staging, entry)
+            _prune_app_library(keep_id=entry_id)
+            return meta
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+
+
+def delete_app_entry(entry_id):
+    """Remove an entry. False when unknown."""
+    with _APPS_LOCK:
+        entry = _app_entry_dir(entry_id)
+        if entry is None or not entry.is_dir():
+            return False
+        shutil.rmtree(entry)
+        return True
+
+
+def _clean_app_id(value):
+    return value if sec.valid_bundle_id(value) else None
+
+
+def _clean_app_name(value):
+    if not isinstance(value, str) or not value.strip():
+        return None
+    return value.strip()[:APP_NAME_MAX]
+
+
+def post_device_app(device_id, path):
+    """Stream an app file to the controller's POST /devices/<id>/apps
+    (install). Returns (status, body): 200 with the controller's JSON; or
+    its error like post_device_action, with 400/404/409/413 passed
+    through and every other upstream failure 502."""
+    base = _controller_url()
+    if not base:
+        return 502, {"error": _CONTROLLER_UNSET}
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as f:
+            req = urllib.request.Request(
+                sec.check_http_url(f"{base}/devices/{quote(device_id, safe=':')}/apps"),
+                data=f, method="POST",
+                headers={**_controller_headers(), "Content-Type": "application/octet-stream",
+                         "Content-Length": str(size)})
+            with urllib.request.urlopen(req, timeout=APP_INSTALL_TIMEOUT_SECS) as resp:  # nosec B310
+                body = json.loads(resp.read().decode() or "{}")
+        if not isinstance(body, dict):
+            raise ValueError("the controller answered with non-object JSON")
+        return 200, body
+    except urllib.error.HTTPError as e:
+        return _controller_http_error(e, (400, 404, 409, 413))
+    except Exception as e:
+        return 502, {"error": f"Mobile Controller unreachable at {base}: {e}"}
+
+
+def install_app_entry(entry_id, data):
+    """POST /api/apps/<entry_id>/install {device, launch?}: install the
+    entry on a controller device, then (launch defaults to true) start it
+    with the controller's launch action. Returns (status, body)."""
+    meta = load_app_entry(entry_id)
+    if meta is None:
+        return 404, {"error": "unknown app"}
+    device_id = data.get("device")
+    if not isinstance(device_id, str) or not DEVICE_ID_RE.fullmatch(device_id):
+        return 400, {"error": "invalid device id"}
+    launch = data.get("launch", True)
+    if not isinstance(launch, bool):
+        return 400, {"error": "launch must be true or false"}
+    devices, error = get_controller_devices()
+    if error and not devices:
+        return 502, {"error": error}
+    device = next((d for d in devices if d.get("id") == device_id), None)
+    if device is None:
+        return 404, {"error": "device not connected"}
+    if device.get("platform") != meta["platform"]:
+        return 400, {"error": "an .apk installs on Android devices only" if meta["platform"] == "android"
+                     else "an .ipa installs on iOS devices only"}
+    status, body = post_device_app(device_id, app_entry_file(meta))
+    if status != 200:
+        return status, body
+    reported_id = _clean_app_id(body.get("app_id"))
+    reported_name = _clean_app_name(body.get("app_name"))
+    with _APPS_LOCK:
+        current = load_app_entry(entry_id)
+        stored = current is not None  # removed during the install: answer, don't recreate
+        current = current if stored else meta
+        if reported_id:
+            current["app_id"] = reported_id
+        if reported_name:
+            current["app_name"] = reported_name
+        current["last_installed_at"] = _utc_now_iso()
+        if stored:
+            _save_app_meta(current)
+    app_id = reported_id or _clean_app_id(current.get("app_id"))
+    app_name = reported_name or _clean_app_name(current.get("app_name"))
+    launched, launch_error = False, None
+    if launch and not app_id:
+        launch_error = APP_NO_ID_LAUNCH_ERROR
+    elif launch:
+        l_status, l_body = post_device_action(device_id, {"action": "launch", "bundle_id": app_id})
+        if l_status == 200 and l_body.get("ok"):
+            launched = True
+        else:
+            launch_error = l_body.get("error") or "the device did not launch the app"
+    return 200, {"ok": True, "installed": True, "app_id": app_id, "app_name": app_name,
+                 "launched": launched, "launch_error": launch_error}
 
 SERVICE_NAME = "monkeytester"
 API_VERSION = 1  # of this viewer's /health and /api/status; see AGENTS.md
@@ -1976,8 +2266,8 @@ def get_runs(sort="newest", project=""):
     idx_pat = re.compile(r"^run_(\d+)$")
     all_dirs = []
     for d in TEST_DIR.iterdir():
-        # Skip the viewer's own folders (.uploads, .locks, .builds).
-        if not d.is_dir() or d.name.startswith("."):
+        # Skip the viewer's own folders (.uploads, .locks, .builds, apps).
+        if not d.is_dir() or d.name.startswith(".") or d.name == apps_dir().name:
             continue
         name = d.name
         m = idx_pat.match(name)
@@ -3442,6 +3732,9 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
                 self.send_json_status(502, {"error": err})
                 return
             self.send_json(screen)
+        elif path == "/api/apps":
+            # Devices page → Apps: the recent-uploads library, newest first.
+            self.send_json({"apps": list_app_entries()})
         elif path.startswith("/api/pending/"):
             run = path[len("/api/pending/"):]
             device_id = params.get("device", [None])[0]
@@ -3623,6 +3916,32 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
             self._head_page("stream.html")
         else:
             self._head_page("index.html")
+
+    def do_DELETE(self):
+        """DELETE routes, behind the same login + same-origin write gate as POST."""
+        if not self._authorize("DELETE"):
+            return
+        parsed = urlparse(self.path)
+        if has_path_traversal(parsed.path):
+            self.send_json_status(400, {"error": "invalid path"})
+            return
+        try:
+            length = sec.body_length(self.headers, sec.MAX_JSON_BODY_BYTES)
+        except sec.BodyError as e:
+            self.close_connection = True
+            self.send_json_status(e.status, {"error": e.message})
+            return
+        if length:
+            self.rfile.read(length)  # unused; read so keep-alive stays in step
+        path = parsed.path.rstrip("/")
+        if path.startswith("/api/apps/") and "/" not in path[len("/api/apps/"):]:
+            # Devices page → Apps → Remove: one library entry.
+            if delete_app_entry(path[len("/api/apps/"):]):
+                self.send_json({"ok": True})
+            else:
+                self.send_json_status(404, {"error": "unknown app"})
+        else:
+            self.send_json_status(404, {"error": "not found"})
 
     def _head_page(self, filename):
         filepath = PAGE_DIR / filename
@@ -3968,7 +4287,8 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
             return
         # Size check before anything is read: uploads have their own cap
         # (MT_MAX_UPLOAD_MB), every other POST is a small JSON body.
-        limit = sec.max_upload_bytes() if parsed.path == "/api/run-test" else sec.MAX_JSON_BODY_BYTES
+        upload = parsed.path in ("/api/run-test", "/api/apps")
+        limit = sec.max_upload_bytes() if upload else sec.MAX_JSON_BODY_BYTES
         try:
             self._mt_body_length = sec.body_length(self.headers, limit)
         except sec.BodyError as e:
@@ -4034,6 +4354,14 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
         elif parsed.path.startswith("/api/device-action/"):
             # stream.html remote control: tap/swipe/long-press/text/keyevent.
             self.handle_device_action(unquote(parsed.path[len("/api/device-action/"):]))
+        elif parsed.path == "/api/apps":
+            # Devices page → Apps: raw .apk/.ipa upload, streamed to disk.
+            self.handle_app_upload(parse_qs(parsed.query))
+        elif parsed.path.startswith("/api/apps/") and parsed.path.endswith("/install"):
+            entry_id = parsed.path[len("/api/apps/"):-len("/install")]
+            data = self._read_json_body()
+            if data is not None:
+                self.send_json_status(*install_app_entry(entry_id, data))
         elif parsed.path == "/api/config/build":
             self.handle_build_projects()
         elif parsed.path.startswith("/api/config/build/plugins/") and parsed.path.endswith("/config"):
@@ -4073,6 +4401,30 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
             return
         status, body = post_device_action(device_id, payload)
         self.send_json_status(status, body)
+
+    def handle_app_upload(self, params):
+        """POST /api/apps?filename=<name>: the raw body (an .apk or .ipa) is
+        streamed into the app library (store_app_upload) → {"app": meta}.
+        Content-Length is required; the cap (MT_MAX_UPLOAD_MB) was checked
+        in do_POST before anything was read."""
+        if self.headers.get("Content-Length") is None:
+            self.close_connection = True
+            self.send_json_status(411, {"error": "Content-Length is required (send the file "
+                                                 "as the raw request body)"})
+            return
+        if not self._mt_body_length:
+            self.send_json_status(400, {"error": "the file is empty"})
+            return
+        filename = (params.get("filename") or [""])[0]
+        try:
+            meta = store_app_upload(self.rfile, self._mt_body_length, filename,
+                                    (self.auth_user or {}).get("username"))
+        except AppUploadError as e:
+            self.close_connection = True  # the rest of the body may be unread
+            self.send_json_status(e.status, {"error": e.message})
+            return
+        self._mt_body = b""  # consumed
+        self.send_json({"app": meta})
 
     def _send_plugin_error(self, e):
         """A PluginError from the AI plugin, with the plugin's own code and message

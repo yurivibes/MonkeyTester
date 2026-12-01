@@ -131,8 +131,9 @@ DEFAULT_MAX_UPLOAD_MB = 600         # whole /api/run-test multipart body
 
 
 def max_upload_bytes(env=None):
-    """The /api/run-test body cap from MT_MAX_UPLOAD_MB (MiB, default 600).
-    The body is read into memory, so the cap also bounds memory use."""
+    """The /api/run-test and /api/apps body cap from MT_MAX_UPLOAD_MB (MiB, default 600).
+    /api/run-test reads its body into memory, so there the cap also bounds
+    memory use; /api/apps streams to disk."""
     env = os.environ if env is None else env
     raw = (env.get("MT_MAX_UPLOAD_MB") or "").strip()
     try:
@@ -298,7 +299,7 @@ def harden_handler(cls):
         return wrapper
 
     for name, silent_404 in (("do_GET", True), ("do_HEAD", True),
-                             ("do_POST", False), ("do_OPTIONS", False)):
+                             ("do_POST", False), ("do_DELETE", False), ("do_OPTIONS", False)):
         method = cls.__dict__.get(name)
         if method is not None:
             setattr(cls, name, guard(method, silent_404))

@@ -82,6 +82,7 @@ TestViewerHandler (HTTP request handler)
   ├─ Build & Test: /api/config/build*, /api/builds* incl. /log and /cancel (builds.py → build plugins), GET /ci/submit.py
   ├─ Controller proxies: /devices, /api/devices/events, /stream/{id}, /api/frame/{id},
   │                      /api/device-screen/{id}, POST /api/device-action/{id}
+  ├─ App library: GET/POST /api/apps, DELETE /api/apps/{entry_id}, POST /api/apps/{entry_id}/install
   ├─ Health: /health (open), /api/status (each dependency's state)
   └─ Static file serving: /static/<run>/<path>, /convert-video/<run>/<video>
 ```
@@ -173,6 +174,32 @@ token. Controller errors come back as `{error, code, controller_status}` (400/40
 everything else 502). The route sits behind the same session + same-origin (CSRF) gate as every
 other POST. In polling mode the page fetches a new frame right after each action.
 
+### App library (Devices page → Apps)
+
+`Run/apps/<entry_id>/` holds recent uploads: `app.apk` or `app.ipa` (a fixed name; the user's
+filename is display-only, sanitized into `meta.json`) plus `meta.json` `{id, filename, platform,
+size, sha256, uploaded_at, uploaded_by, app_id, app_name, last_installed_at}`. `entry_id` is the
+first 16 hex chars of the sha256; `platform` comes from the extension (`.apk` android, `.ipa`
+ios) and the body must start with the zip magic.
+
+- `POST /api/apps?filename=` streams the raw body in 1 MiB chunks into a `.staging-<uuid>/`
+  dir inside `Run/apps/` (hashing as it goes), then renames it to `<entry_id>/`, so a partial
+  upload never shows up. `do_POST` gives this route the `MT_MAX_UPLOAD_MB` cap instead of the
+  1 MiB JSON cap. Same sha256 as an entry: that entry's `uploaded_at`/`filename` are refreshed.
+  At most `APP_LIBRARY_MAX = 10` entries; the oldest by `max(uploaded_at, last_installed_at)`
+  are dropped. A lock serialises every meta read-modify-write and the prune.
+- `POST /api/apps/{entry_id}/install {device, launch=true}` checks the device in
+  `get_controller_devices()` (404 not connected, 400 platform mismatch), streams the file to the
+  controller's `POST /devices/{id}/apps` (900 s timeout; errors mapped like
+  `post_device_action`, plus 413 kept), stores the reported `app_id`/`app_name` (an `app_id` must
+  pass the bundle-id rule) and `last_installed_at`, then launches with the existing controller
+  action `{"action": "launch", "bundle_id": app_id}` through `post_device_action`. No `app_id`
+  known → not launched, with a `launch_error` asking to update the controller. A launch failure
+  never turns the install into an error.
+- `DELETE /api/apps/{entry_id}` (`^[0-9a-f]{16}$`, else 404) removes the entry. `do_DELETE`
+  uses the same `_authorize` gate (session + same-origin) and `harden_handler` wrapping as POST.
+- `apps` is not a `run_N` name: run routes and `delete_runs` refuse it and `get_runs` skips it.
+
 Recordings are made on the controller and downloaded to the run's `outputs/` when they stop.
 
 ## Configuration Files
@@ -184,6 +211,7 @@ Recordings are made on the controller and downloaded to the run's `outputs/` whe
 | `build_config.json` | Build & Test: build plugins `{name: {url, token}}` and projects `[{repo, plugin, branch}]` (0600, git-ignored) |
 | `Run/.builds/` | Build records, one `build_<12 hex>.json` per Build & Test build |
 | `Run/.uploads/` | Transient staging for web-uploaded apps and tests |
+| `Run/apps/` | Devices page app library: the last 10 `.apk`/`.ipa` uploads, one `<entry_id>/` dir each (`app.apk`/`app.ipa` + `meta.json`) |
 | `Run/.cache/` | WebM conversion cache |
 
 ## Talking to other components
@@ -238,8 +266,8 @@ reason appears as the error next to them.
   name to a file (`/static/`, `/convert-video/`, `/fonts/`, staged uploads) goes through
   `safe_join(root, *parts)` (realpath + commonpath, so symlinks out of the root 404 too).
 - Request limits: POST bodies need a `Content-Length` (chunked → 411); JSON bodies are capped at
-  1 MiB and `/api/run-test` uploads at `MT_MAX_UPLOAD_MB` (default 600 MiB, read into memory) —
-  413 when over; malformed or non-object JSON is 400. The handler has a 60 s socket timeout
+  1 MiB, `/api/run-test` uploads (read into memory) and `/api/apps` uploads (streamed to disk) at
+  `MT_MAX_UPLOAD_MB` (default 600 MiB) — 413 when over; malformed or non-object JSON is 400. The handler has a 60 s socket timeout
   (per socket operation, so the SSE streams keep working).
 - Every response carries `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` and
   `Referrer-Policy: same-origin`; an exception in a route is logged server-side and answered with
