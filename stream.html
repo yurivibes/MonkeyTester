@@ -19,6 +19,10 @@
 .rc-status { min-height: 1.2em; font-size: 0.85rem; margin: 0; color: var(--text-muted); overflow-wrap: anywhere; }
 .rc-status.rc-error { color: var(--fail); }
 .rc-section .btn-secondary:disabled { opacity: 0.45; cursor: not-allowed; }
+.apps-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.apps-item { border: 1px solid var(--border); border-radius: 6px; padding: 8px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.apps-name { font-weight: 600; font-size: 0.9rem; overflow-wrap: anywhere; }
+.apps-item .rc-hint { overflow-wrap: anywhere; }
 #preview-img { touch-action: none; user-select: none; -webkit-user-select: none; -webkit-user-drag: none; cursor: crosshair; }
 .press-overlay { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
 .press-tap {
@@ -97,6 +101,19 @@
         </div>
         <p class="rc-status" id="rc-status" role="status" aria-live="polite"></p>
       </div>
+
+      <div class="rc-section" role="group" aria-labelledby="apps-title">
+        <h3 id="apps-title">Apps</h3>
+        <p class="rc-hint">Upload an .apk (Android) or .ipa (iOS): it is installed on the selected device and launched.</p>
+        <div class="rc-buttons">
+          <button type="button" class="btn-secondary" id="btn-upload-app" disabled>Upload app</button>
+          <input type="file" id="app-file" accept=".apk,.ipa" hidden>
+        </div>
+        <p class="rc-status" id="apps-status" role="status" aria-live="polite"></p>
+        <h3 id="apps-recent-title">Recent uploads</h3>
+        <p class="rc-hint" id="apps-empty">Choose a device to see its uploads.</p>
+        <ul class="apps-list" id="apps-list" aria-labelledby="apps-recent-title"></ul>
+      </div>
     </div>
 
     <div class="preview-panel" id="preview-panel" style="flex:1;min-height:360px;background:#000;border-radius:8px;border:1px solid var(--border);position:relative;display:flex;align-items:center;justify-content:center;overflow:hidden;">
@@ -160,6 +177,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     iosNote.hidden = !ios;
     textInput.disabled = sendBtn.disabled = shotBtn.disabled = !on;
+    renderApps();
   }
 
   function showMessage(text) {
@@ -454,6 +472,181 @@ document.addEventListener('DOMContentLoaded', () => {
       shotBtn.disabled = !current;
     }
   });
+
+  // ── Apps: upload an .apk/.ipa, install it on the selected device, launch it ──
+  const uploadBtn = document.getElementById('btn-upload-app');
+  const appFile = document.getElementById('app-file');
+  const appsStatus = document.getElementById('apps-status');
+  const appsList = document.getElementById('apps-list');
+  const appsEmpty = document.getElementById('apps-empty');
+  const APP_EXT = {android: '.apk', ios: '.ipa'};
+  const PLATFORM_LABEL = {android: 'Android', ios: 'iOS'};
+  let apps = [];          // GET /api/apps, newest first
+  let installing = false; // one upload/install at a time per page
+
+  function setAppsStatus(text, isError) {
+    appsStatus.textContent = text || '';
+    appsStatus.classList.toggle('rc-error', !!isError);
+  }
+
+  function appPlatform(name) {
+    const lower = String(name || '').toLowerCase();
+    return lower.endsWith('.apk') ? 'android' : lower.endsWith('.ipa') ? 'ios' : '';
+  }
+
+  function formatSize(bytes) {
+    if (bytes >= 1024 * 1024) return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+    if (bytes >= 1024) return Math.round(bytes / 1024) + ' KB';
+    return bytes + ' B';
+  }
+
+  function renderApps() {
+    uploadBtn.disabled = !current || installing;
+    appsList.replaceChildren();
+    if (!current) { appsEmpty.textContent = 'Choose a device to see its uploads.'; appsEmpty.hidden = false; return; }
+    const fitting = apps.filter(a => a.platform === current.platform);
+    appsEmpty.hidden = fitting.length > 0;
+    appsEmpty.textContent = 'No ' + APP_EXT[current.platform] + ' uploads yet.';
+    for (const a of fitting) {
+      const li = document.createElement('li');
+      li.className = 'apps-item';
+      const name = document.createElement('span');
+      name.className = 'apps-name';
+      name.textContent = a.filename || a.id;
+      li.appendChild(name);
+      const known = [a.app_name, a.app_id].filter(Boolean).join(' \u00b7 ');
+      if (known) {
+        const k = document.createElement('p');
+        k.className = 'rc-hint';
+        k.textContent = known;
+        li.appendChild(k);
+      }
+      const info = document.createElement('p');
+      info.className = 'rc-hint';
+      const when = a.uploaded_at ? new Date(a.uploaded_at).toLocaleString() : '';
+      info.textContent = formatSize(a.size || 0) + (when ? ' \u00b7 uploaded ' + when : '');
+      li.appendChild(info);
+      const buttons = document.createElement('div');
+      buttons.className = 'rc-buttons';
+      const inst = document.createElement('button');
+      inst.type = 'button';
+      inst.className = 'btn-secondary';
+      inst.textContent = 'Install & launch';
+      inst.disabled = installing;
+      inst.addEventListener('click', () => installApp(a));
+      const rm = document.createElement('button');
+      rm.type = 'button';
+      rm.className = 'btn-secondary';
+      rm.textContent = 'Remove';
+      rm.disabled = installing;
+      rm.addEventListener('click', () => removeApp(a));
+      buttons.append(inst, rm);
+      li.appendChild(buttons);
+      appsList.appendChild(li);
+    }
+  }
+
+  async function loadApps() {
+    try {
+      const res = await fetch('/api/apps');
+      if (!res.ok) return;
+      apps = (await res.json()).apps || [];
+      renderApps();
+    } catch (e) { /* keep the last list */ }
+  }
+
+  function setInstalling(on) {
+    installing = on;
+    renderApps();
+  }
+
+  function uploadFile(file) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', '/api/apps?filename=' + encodeURIComponent(file.name));
+      xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+      xhr.upload.onprogress = e => {
+        if (e.lengthComputable) setAppsStatus('Uploading ' + file.name + '\u2026 ' + Math.floor(100 * e.loaded / e.total) + '%');
+      };
+      xhr.onload = () => {
+        let data = {};
+        try { data = JSON.parse(xhr.responseText || '{}'); } catch (e) { /* not JSON */ }
+        if (xhr.status === 200 && data.app) resolve(data.app);
+        else reject(new Error(data.error || ('HTTP ' + xhr.status)));
+      };
+      xhr.onerror = () => reject(new Error('the upload failed (network error)'));
+      xhr.send(file);
+    });
+  }
+
+  async function installApp(entry) {
+    if (!current || installing) return;
+    const device = current;
+    if (entry.platform !== device.platform) {
+      setAppsStatus('An ' + APP_EXT[entry.platform] + ' installs on ' + PLATFORM_LABEL[entry.platform] + ' devices only.', true);
+      return;
+    }
+    setInstalling(true);
+    setAppsStatus('Installing\u2026 this can take a few minutes on iOS');
+    try {
+      const res = await fetch('/api/apps/' + encodeURIComponent(entry.id) + '/install', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({device: device.id, launch: true})});
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+      const label = data.app_name || data.app_id || entry.filename;
+      if (data.launched) setAppsStatus('Installed and launched ' + label);
+      else setAppsStatus('Installed ' + label + ', but it was not launched: ' + (data.launch_error || 'unknown error'), true);
+    } catch (e) {
+      setAppsStatus('Install failed: ' + e.message, true);
+    } finally {
+      setInstalling(false);
+      loadApps();
+    }
+  }
+
+  async function removeApp(entry) {
+    if (installing) return;
+    try {
+      const res = await fetch('/api/apps/' + encodeURIComponent(entry.id), {method: 'DELETE'});
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok && res.status !== 404) throw new Error(data.error || ('HTTP ' + res.status));
+      setAppsStatus('Removed ' + (entry.filename || entry.id));
+    } catch (e) {
+      setAppsStatus('Remove failed: ' + e.message, true);
+    }
+    loadApps();
+  }
+
+  uploadBtn.addEventListener('click', () => { if (current && !installing) appFile.click(); });
+
+  appFile.addEventListener('change', async () => {
+    const file = appFile.files[0];
+    appFile.value = '';  // choosing the same file again fires change again
+    if (!file || !current || installing) return;
+    const platform = appPlatform(file.name);
+    if (!platform) { setAppsStatus('Choose an .apk (Android) or .ipa (iOS) file.', true); return; }
+    if (platform !== current.platform) {
+      setAppsStatus(file.name + ' is an ' + APP_EXT[platform] + ', which installs on ' + PLATFORM_LABEL[platform] +
+        ' devices only; the selected device is ' + PLATFORM_LABEL[current.platform] + '. Nothing was uploaded.', true);
+      return;
+    }
+    setInstalling(true);
+    setAppsStatus('Uploading ' + file.name + '\u2026 0%');
+    let entry;
+    try {
+      entry = await uploadFile(file);
+    } catch (e) {
+      setAppsStatus('Upload failed: ' + e.message, true);
+      setInstalling(false);
+      return;
+    }
+    apps = [entry, ...apps.filter(a => a.id !== entry.id)];
+    setInstalling(false);
+    await installApp(entry);
+  });
+
+  loadApps();
 
   function renderDevices(update) {
     const selected = select.value;
