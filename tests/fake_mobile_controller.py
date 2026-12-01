@@ -2,8 +2,9 @@
 
 Answers GET /health (api_version 2), GET /devices and GET /devices/events
 (one SSE `devices` event, then keepalives) from DEVICES, a mix of phones,
-simulators and emulators in the shape of the controller's API.md. Every
-other route, e.g. a device action, is 404. Not a test module (no test_
+simulators and emulators in the shape of the controller's API.md, and
+POST /devices/<id>/actions (recorded; see do_POST). Every other route is
+404. Not a test module (no test_
 prefix). Also runnable on its own for a scratch viewer:
 `python3 tests/fake_mobile_controller.py <port>` (loopback only).
 """
@@ -29,6 +30,8 @@ DEVICES = [
 
 class FakeMobileController(BaseHTTPRequestHandler):
     devices = list(DEVICES)
+    actions = []         # POST /devices/<id>/actions as (id, payload, token)
+    action_reply = None  # (status, body) to answer actions with; None = ok
 
     def log_message(self, *args):
         pass
@@ -61,15 +64,35 @@ class FakeMobileController(BaseHTTPRequestHandler):
                     self.wfile.flush()
             except OSError:
                 return
+        parts = self.path.split("/")
+        if len(parts) == 4 and parts[1] == "devices" and parts[3] == "screen" \
+                and any(d["id"] == parts[2] for d in type(self).devices):
+            return self.reply(200, {"width": 1080, "height": 2388, "scale": 1})
         return self.reply(404, {"error": {"code": "not_found", "message": "no such route"}})
 
     def do_POST(self):
+        # POST /devices/<id>/actions: recorded in `actions` as
+        # (id, payload, X-Controller-Token), answered with `action_reply`
+        # ((status, body); default {ok, value: null}). Unknown ids are 404.
+        parts = self.path.split("/")
+        if len(parts) == 4 and parts[1] == "devices" and parts[3] == "actions":
+            length = int(self.headers.get("Content-Length") or 0)
+            payload = json.loads(self.rfile.read(length) or b"{}")
+            type(self).actions.append((parts[2], payload, self.headers.get("X-Controller-Token")))
+            if not any(d["id"] == parts[2] for d in type(self).devices):
+                return self.reply(404, {"error": {"code": "unknown_device",
+                                                  "message": f"no device {parts[2]}"}})
+            status, body = type(self).action_reply or (200, {"ok": True, "value": None})
+            return self.reply(status, body)
         return self.reply(404, {"error": {"code": "not_found", "message": "no such route"}})
 
 
 def start(devices=None):
-    """Serve on a free loopback port in a thread. Returns (server, url)."""
-    handler = type("Fake", (FakeMobileController,), {"devices": list(devices if devices is not None else DEVICES)})
+    """Serve on a free loopback port in a thread. Returns (server, url).
+    The handler class (server.RequestHandlerClass) has its own `actions`
+    list and `action_reply`, so tests can read and steer device actions."""
+    handler = type("Fake", (FakeMobileController,), {"devices": list(devices if devices is not None else DEVICES),
+                                                     "actions": [], "action_reply": None})
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()

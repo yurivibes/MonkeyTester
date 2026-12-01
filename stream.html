@@ -3,9 +3,55 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Live Streams - MonkeyTester</title>
+<title>Devices - MonkeyTester</title>
 <style>
 {{CSS}}
+.rc-section { display: flex; flex-direction: column; gap: 8px; margin-top: 18px; }
+.rc-section h3 { margin: 0; font-size: 0.95rem; color: var(--text-muted); font-weight: 600; }
+.rc-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.rc-buttons .btn-secondary, .rc-text-form .btn-secondary { padding: 8px 12px; font-size: 0.9rem; }
+.rc-text-form { display: flex; gap: 8px; }
+.rc-text-form input {
+    flex: 1; min-width: 0; background: var(--surface); border: 1px solid var(--border); color: var(--text);
+    padding: 8px; border-radius: 6px; font-size: 0.95rem;
+}
+.rc-hint, .rc-mode { color: var(--text-muted); font-size: 0.85rem; margin: 0; }
+.rc-status { min-height: 1.2em; font-size: 0.85rem; margin: 0; color: var(--text-muted); overflow-wrap: anywhere; }
+.rc-status.rc-error { color: var(--fail); }
+.rc-section .btn-secondary:disabled { opacity: 0.45; cursor: not-allowed; }
+#preview-img { touch-action: none; user-select: none; -webkit-user-select: none; -webkit-user-drag: none; cursor: crosshair; }
+.press-overlay { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.press-tap {
+    position: absolute; width: 14px; height: 14px; border: 3px solid var(--fail); border-radius: 50%;
+    transform: translate(-50%, -50%); animation: press-ring 1.2s ease-out forwards;
+}
+.press-tap.press-long { width: 26px; height: 26px; }
+.press-tap::after { content: ''; position: absolute; inset: 3px; background: var(--fail); border-radius: 50%; }
+.press-hold {
+    position: absolute; width: 30px; height: 30px; border: 3px dashed var(--fail); border-radius: 50%;
+    transform: translate(-50%, -50%);
+}
+.press-swipe {
+    position: absolute; height: 4px; background: var(--fail); border-radius: 2px;
+    transform-origin: 0 50%; animation: press-fade 1.4s ease-out forwards;
+}
+.press-swipe::before, .press-swipe::after {
+    content: ''; position: absolute; width: 12px; height: 12px; background: var(--fail);
+    border-radius: 50%; top: -4px;
+}
+.press-swipe::before { left: -6px; }
+.press-swipe::after { right: -6px; }
+@keyframes press-ring {
+    0%   { opacity: 1; transform: translate(-50%, -50%) scale(0.5); }
+    60%  { opacity: 1; transform: translate(-50%, -50%) scale(1.4); }
+    100% { opacity: 0; transform: translate(-50%, -50%) scale(1.6); }
+}
+@keyframes press-fade { 0%, 60% { opacity: 1; } 100% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .press-tap, .press-swipe { animation: none; } }
+@media (max-width: 800px) {
+    .stream-top-section { flex-direction: column; }
+    .stream-top-section .control-panel { width: 100% !important; flex: 1 1 auto !important; }
+}
 </style>
 </head>
 <body>
@@ -15,7 +61,7 @@
     <nav class="site-nav" id="site-nav" aria-label="Primary navigation"></nav>
   </header>
 
-  <h2 class="page-title">Live Streams</h2>
+  <h2 class="page-title">Devices</h2>
   <div class="stream-top-section" style="display:flex;gap:16px;margin-top:16px;align-items:flex-start;">
     <div class="control-panel" style="width:320px;flex:0 0 320px;">
       <div style="display:flex;flex-direction:column;gap:8px;">
@@ -23,11 +69,39 @@
         <select id="device-select" disabled style="background:var(--surface);border:1px solid var(--border);color:var(--text);padding:8px;border-radius:6px;font-size:0.95rem;cursor:pointer;">
           <option value="">-- choose a device --</option>
         </select>
+        <p class="rc-mode" id="rc-mode"></p>
+      </div>
+
+      <div class="rc-section" role="group" aria-labelledby="rc-buttons-title">
+        <h3 id="rc-buttons-title">Remote control</h3>
+        <p class="rc-hint" id="rc-hint">On the screen: click or tap to tap, drag to swipe, hold still for half a second to long-press.</p>
+        <div class="rc-buttons">
+          <button type="button" class="btn-secondary" id="btn-home" data-code="3" disabled>Home</button>
+          <button type="button" class="btn-secondary" id="btn-back" data-code="4" disabled aria-describedby="rc-ios-note">Back</button>
+          <button type="button" class="btn-secondary" id="btn-recents" data-code="187" disabled aria-describedby="rc-ios-note">Recents</button>
+        </div>
+        <p class="rc-hint" id="rc-ios-note" hidden>Back and Recents are Android only; iPhones have no such buttons.</p>
+      </div>
+
+      <form class="rc-section" id="text-form" autocomplete="off">
+        <h3><label for="text-input">Type text</label></h3>
+        <div class="rc-text-form">
+          <input type="text" id="text-input" maxlength="500" placeholder="Text for the focused field" disabled>
+          <button type="submit" class="btn-secondary" id="btn-send" disabled>Send</button>
+        </div>
+      </form>
+
+      <div class="rc-section">
+        <div class="rc-buttons">
+          <button type="button" class="btn-secondary" id="btn-screenshot" disabled>Screenshot</button>
+        </div>
+        <p class="rc-status" id="rc-status" role="status" aria-live="polite"></p>
       </div>
     </div>
 
-    <div class="preview-panel" style="flex:1;min-height:360px;background:#000;border-radius:8px;border:1px solid var(--border);position:relative;display:flex;align-items:center;justify-content:center;overflow:hidden;">
-      <img id="preview-img" src="" alt="live device" style="max-width:100%;max-height:80vh;display:none;" />
+    <div class="preview-panel" id="preview-panel" style="flex:1;min-height:360px;background:#000;border-radius:8px;border:1px solid var(--border);position:relative;display:flex;align-items:center;justify-content:center;overflow:hidden;">
+      <img id="preview-img" src="" alt="Live device screen. Click to tap, drag to swipe, hold to long-press." draggable="false" aria-describedby="rc-hint" style="max-width:100%;max-height:min(80vh, calc(100vh - 220px));display:none;" />
+      <div class="press-overlay" id="press-overlay" aria-hidden="true"></div>
       <div id="preview-placeholder" style="color:var(--text-muted);font-size:1.1rem;padding:16px;text-align:center;">Checking for devices...</div>
     </div>
   </div>
@@ -39,12 +113,58 @@ document.addEventListener('DOMContentLoaded', () => {
   const select = document.getElementById('device-select');
   const img = document.getElementById('preview-img');
   const placeholder = document.getElementById('preview-placeholder');
+  const panel = document.getElementById('preview-panel');
+  const overlay = document.getElementById('press-overlay');
+  const modeLine = document.getElementById('rc-mode');
+  const statusLine = document.getElementById('rc-status');
+  const iosNote = document.getElementById('rc-ios-note');
+  const keyButtons = [...document.querySelectorAll('[data-code]')];
+  const textForm = document.getElementById('text-form');
+  const textInput = document.getElementById('text-input');
+  const sendBtn = document.getElementById('btn-send');
+  const shotBtn = document.getElementById('btn-screenshot');
   const IOS_POLL_MS = 500;
+  const STREAM_FIRST_FRAME_MS = 10000;  // no stream frame by then: fall back to polling
+  const TAP_MOVE_PX = 10;               // pointer travel (CSS px) still counted as a press
+  const LONG_PRESS_MS = 500;
+  const LONG_PRESS_MAX_MS = 5000;
+  const SWIPE_MIN_MS = 100, SWIPE_MAX_MS = 2000;
   let devices = [];
-  let pollToken = 0;  // bumped on every selection, which ends the previous iOS poll
+  let current = null;         // the selected device
+  let mode = '';              // 'stream' | 'poll' | ''
+  let pollToken = 0;          // bumped on every selection, which ends the previous stream/poll
+  let wakePoll = null;        // ends the poll loop's wait early (refresh right after an action)
+  let screenSize = null;      // {width, height} from /api/device-screen/<id>, device pixels
+
+  const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+
+  function setStatus(text, isError) {
+    statusLine.textContent = text || '';
+    statusLine.classList.toggle('rc-error', !!isError);
+  }
+
+  function setMode(next) {
+    mode = next;
+    modeLine.textContent = next === 'stream' ? 'Live stream'
+      : next === 'poll' ? 'Screenshot every ' + IOS_POLL_MS + ' ms (this controller has no live stream for the device)' : '';
+  }
+
+  function updateControls() {
+    const on = !!current;
+    const ios = on && current.platform === 'ios';
+    for (const b of keyButtons) {
+      const androidOnly = b.dataset.code !== '3';
+      b.disabled = !on || (ios && androidOnly);
+      if (ios && androidOnly) b.title = 'Not available on iOS';
+      else b.removeAttribute('title');
+    }
+    iosNote.hidden = !ios;
+    textInput.disabled = sendBtn.disabled = shotBtn.disabled = !on;
+  }
 
   function showMessage(text) {
     img.style.display = 'none';
+    img.onerror = img.onload = null;
     img.removeAttribute('src');
     placeholder.textContent = text;
     placeholder.style.display = 'block';
@@ -62,39 +182,277 @@ document.addEventListener('DOMContentLoaded', () => {
     placeholder.style.display = 'block';
   }
 
-  // iOS has no stream, so fetch one screenshot at a time.
+  function frameUrl(id) { return '/api/frame/' + encodeURIComponent(id) + '?t=' + Date.now(); }
+
+  function showImage() {
+    img.style.display = 'block';
+    placeholder.style.display = 'none';
+  }
+
+  // Fallback when there is no stream (older controllers answer iOS with
+  // 404 stream_unsupported) or it broke: fetch one screenshot at a time.
   async function pollFrames(id, token) {
+    setMode('poll');
+    img.onerror = img.onload = null;
     while (token === pollToken) {
       try {
-        const res = await fetch('/api/frame/' + encodeURIComponent(id) + '?t=' + Date.now());
+        const res = await fetch(frameUrl(id));
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const url = URL.createObjectURL(await res.blob());
         if (token !== pollToken) { URL.revokeObjectURL(url); return; }
         const previous = img.src;
         img.src = url;
-        img.style.display = 'block';
-        placeholder.style.display = 'none';
+        showImage();
         if (previous.startsWith('blob:')) URL.revokeObjectURL(previous);
       } catch (e) {
         if (token === pollToken) showMessage('Could not read the device screen.');
       }
-      await new Promise(resolve => setTimeout(resolve, IOS_POLL_MS));
+      await new Promise(resolve => {
+        const timer = setTimeout(resolve, IOS_POLL_MS);
+        wakePoll = () => { clearTimeout(timer); resolve(); };
+      });
+      wakePoll = null;
     }
+  }
+
+  // MJPEG first (Android, and iOS on controllers that stream it).
+  function startStream(device, token) {
+    setMode('stream');
+    let gotFrame = false;
+    const started = Date.now();
+    const fallBack = () => {
+      if (token !== pollToken || mode !== 'stream') return;
+      clearInterval(watch);
+      img.onerror = img.onload = null;
+      img.removeAttribute('src');
+      pollFrames(device.id, token);
+    };
+    // A multipart <img> may not fire `load` per frame, so watch naturalWidth.
+    const watch = setInterval(() => {
+      if (token !== pollToken || mode !== 'stream') { clearInterval(watch); return; }
+      if (img.naturalWidth) { gotFrame = true; showImage(); clearInterval(watch); }
+      else if (!gotFrame && Date.now() - started > STREAM_FIRST_FRAME_MS) fallBack();
+    }, 200);
+    img.onload = () => { gotFrame = true; showImage(); };
+    img.onerror = fallBack;
+    img.src = '/stream/' + encodeURIComponent(device.id) + '?t=' + Date.now();
+  }
+
+  async function loadScreenSize(id, token) {
+    screenSize = null;
+    try {
+      const res = await fetch('/api/device-screen/' + encodeURIComponent(id));
+      if (!res.ok) return;
+      const s = await res.json();
+      if (token === pollToken && s.width > 0 && s.height > 0) screenSize = s;
+    } catch (e) { /* use the picture's own size */ }
   }
 
   select.addEventListener('change', () => {
     const token = ++pollToken;
-    const device = devices.find(d => d.id === select.value);
-    if (!device) { showMessage('No device selected'); return; }
-    if (device.platform === 'ios') {
-      showMessage('Connecting...');
-      pollFrames(device.id, token);
+    current = devices.find(d => d.id === select.value) || null;
+    updateControls();
+    setStatus('');
+    if (!current) { setMode(''); showMessage('No device selected'); return; }
+    showMessage('Connecting...');
+    loadScreenSize(current.id, token);
+    startStream(current, token);
+  });
+
+  // ── Pointer → device pixels ──
+  // The picture's box inside the <img> under its object-fit (letterboxing).
+  function contentRect() {
+    const r = img.getBoundingClientRect();
+    const nw = img.naturalWidth, nh = img.naturalHeight;
+    if (!nw || !nh || !r.width || !r.height) return null;
+    const fit = getComputedStyle(img).objectFit;
+    let w = r.width, h = r.height;
+    if (fit === 'contain' || fit === 'scale-down' || fit === 'none') {
+      let s = Math.min(r.width / nw, r.height / nh);
+      if (fit === 'none' || (fit === 'scale-down' && s > 1)) s = 1;
+      w = nw * s; h = nh * s;
+    } else if (fit === 'cover') {
+      const s = Math.max(r.width / nw, r.height / nh);
+      w = nw * s; h = nh * s;
+    }
+    return {left: r.left + (r.width - w) / 2, top: r.top + (r.height - h) / 2, width: w, height: h};
+  }
+
+  // Device pixel size: the controller's /screen when its aspect ratio
+  // matches the picture (a downscaled stream), else the picture's own pixels.
+  function deviceSize() {
+    const nw = img.naturalWidth, nh = img.naturalHeight;
+    if (screenSize && Math.abs(screenSize.width / screenSize.height - nw / nh) < 0.02 * (nw / nh)) {
+      return {width: screenSize.width, height: screenSize.height};
+    }
+    return {width: nw, height: nh};
+  }
+
+  // {x, y} in device pixels; null outside the picture unless clampInside.
+  function toDevice(clientX, clientY, clampInside) {
+    const c = contentRect();
+    if (!c) return null;
+    let fx = (clientX - c.left) / c.width, fy = (clientY - c.top) / c.height;
+    if (!clampInside && (fx < 0 || fx > 1 || fy < 0 || fy > 1)) return null;
+    fx = clamp(fx, 0, 1); fy = clamp(fy, 0, 1);
+    const d = deviceSize();
+    return {x: Math.min(d.width - 1, Math.round(fx * d.width)),
+            y: Math.min(d.height - 1, Math.round(fy * d.height))};
+  }
+
+  // ── Visual feedback (panel-relative CSS px) ──
+  function panelPoint(clientX, clientY) {
+    const p = panel.getBoundingClientRect();
+    return {x: clientX - p.left, y: clientY - p.top};
+  }
+  function marker(className, clientX, clientY, ttl) {
+    const p = panelPoint(clientX, clientY);
+    const el = document.createElement('div');
+    el.className = className;
+    el.style.left = p.x + 'px';
+    el.style.top = p.y + 'px';
+    overlay.appendChild(el);
+    if (ttl) setTimeout(() => el.remove(), ttl);
+    return el;
+  }
+  function drawSwipe(x1, y1, x2, y2) {
+    const a = panelPoint(x1, y1), b = panelPoint(x2, y2);
+    const el = marker('press-swipe', x1, y1, 1600);
+    el.style.width = Math.hypot(b.x - a.x, b.y - a.y) + 'px';
+    el.style.transform = 'rotate(' + Math.atan2(b.y - a.y, b.x - a.x) + 'rad)';
+  }
+
+  // ── Sending actions ──
+  async function sendAction(body, label) {
+    if (!current) return false;
+    const device = current;
+    try {
+      const res = await fetch('/api/device-action/' + encodeURIComponent(device.id), {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setStatus(label + ' failed: ' + (data.error || ('HTTP ' + res.status)), true);
+        return false;
+      }
+      const skipped = data.value && typeof data.value === 'object' && data.value.skipped;
+      setStatus(skipped ? label + ': skipped by the device (' + skipped + ')' : label + ' sent', !!skipped);
+      return true;
+    } catch (e) {
+      setStatus(label + ' failed: ' + e.message, true);
+      return false;
+    } finally {
+      if (mode === 'poll' && wakePoll && device === current) wakePoll();
+    }
+  }
+
+  let gesture = null;  // {id, x0, y0, t0, maxMove, start, holdEl, holdTimer}
+
+  function endGesture() {
+    if (!gesture) return null;
+    const g = gesture;
+    clearTimeout(g.holdTimer);
+    if (g.holdEl) g.holdEl.remove();
+    gesture = null;
+    return g;
+  }
+
+  img.addEventListener('pointerdown', e => {
+    if (!current || gesture || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    const start = toDevice(e.clientX, e.clientY, false);
+    if (!start) return;
+    e.preventDefault();
+    img.setPointerCapture(e.pointerId);
+    const g = gesture = {id: e.pointerId, x0: e.clientX, y0: e.clientY, t0: performance.now(),
+                         maxMove: 0, start, holdEl: null};
+    // Shows that the press now counts as a long-press.
+    g.holdTimer = setTimeout(() => {
+      if (gesture === g && g.maxMove < TAP_MOVE_PX) g.holdEl = marker('press-hold', g.x0, g.y0, 0);
+    }, LONG_PRESS_MS);
+  });
+
+  img.addEventListener('pointermove', e => {
+    if (!gesture || e.pointerId !== gesture.id) return;
+    gesture.maxMove = Math.max(gesture.maxMove, Math.hypot(e.clientX - gesture.x0, e.clientY - gesture.y0));
+    if (gesture.maxMove >= TAP_MOVE_PX && gesture.holdEl) { gesture.holdEl.remove(); gesture.holdEl = null; }
+  });
+
+  img.addEventListener('pointerup', e => {
+    if (!gesture || e.pointerId !== gesture.id) return;
+    const g = endGesture();
+    const held = Math.round(performance.now() - g.t0);
+    const moved = Math.max(g.maxMove, Math.hypot(e.clientX - g.x0, e.clientY - g.y0));
+    if (moved < TAP_MOVE_PX) {
+      if (held >= LONG_PRESS_MS) {
+        marker('press-tap press-long', g.x0, g.y0, 1500);
+        const duration = clamp(held, LONG_PRESS_MS, LONG_PRESS_MAX_MS);
+        sendAction({action: 'long-press', x: g.start.x, y: g.start.y, duration_ms: duration},
+                   'Long-press at ' + g.start.x + ',' + g.start.y + ' (' + duration + ' ms)');
+      } else {
+        marker('press-tap', g.x0, g.y0, 1500);
+        sendAction({action: 'tap', x: g.start.x, y: g.start.y}, 'Tap at ' + g.start.x + ',' + g.start.y);
+      }
       return;
     }
-    placeholder.style.display = 'none';
-    img.style.display = 'block';
-    img.onerror = () => showMessage('Stream error: the device may be disconnected.');
-    img.src = '/stream/' + encodeURIComponent(device.id) + '?t=' + Date.now();
+    const end = toDevice(e.clientX, e.clientY, true);
+    if (!end) return;
+    drawSwipe(g.x0, g.y0, e.clientX, e.clientY);
+    const duration = clamp(held, SWIPE_MIN_MS, SWIPE_MAX_MS);
+    sendAction({action: 'swipe', x1: g.start.x, y1: g.start.y, x2: end.x, y2: end.y, duration_ms: duration},
+               'Swipe ' + g.start.x + ',' + g.start.y + ' \u2192 ' + end.x + ',' + end.y + ' (' + duration + ' ms)');
+  });
+
+  img.addEventListener('pointercancel', e => {
+    if (gesture && e.pointerId === gesture.id) endGesture();
+  });
+  img.addEventListener('dragstart', e => e.preventDefault());
+  img.addEventListener('contextmenu', e => { if (current) e.preventDefault(); });
+
+  for (const b of keyButtons) {
+    b.addEventListener('click', () => sendAction({action: 'keyevent', code: Number(b.dataset.code)}, b.textContent));
+  }
+
+  textForm.addEventListener('submit', async e => {
+    e.preventDefault();
+    const text = textInput.value;
+    if (!text) { setStatus('Type some text first.', true); textInput.focus(); return; }
+    sendBtn.disabled = true;
+    if (await sendAction({action: 'text', text}, 'Text')) textInput.value = '';
+    sendBtn.disabled = !current;
+  });
+
+  function timestamp() {
+    const d = new Date(), p = n => String(n).padStart(2, '0');
+    return d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '-' +
+      p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds());
+  }
+
+  shotBtn.addEventListener('click', async () => {
+    if (!current) return;
+    const device = current;
+    shotBtn.disabled = true;
+    setStatus('Taking a screenshot...');
+    try {
+      const res = await fetch(frameUrl(device.id));
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || ('HTTP ' + res.status));
+      }
+      const url = URL.createObjectURL(await res.blob());
+      const name = String(device.friendly_name || device.id)
+        .replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^_+|_+$/g, '') || 'device';
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = name + '-' + timestamp() + '.png';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      setStatus('Saved ' + a.download);
+    } catch (e) {
+      setStatus('Screenshot failed: ' + e.message, true);
+    } finally {
+      shotBtn.disabled = !current;
+    }
   });
 
   function renderDevices(update) {
@@ -107,9 +465,13 @@ document.addEventListener('DOMContentLoaded', () => {
     select.disabled = !devices.length;
     if (devices.some(d => d.id === selected)) {
       select.value = selected;  // left alone, so the running stream isn't restarted
+      current = devices.find(d => d.id === selected);
       return;
     }
     pollToken++;
+    current = null;
+    setMode('');
+    updateControls();
     if (!devices.length) {
       if (update.error && update.error.indexOf('CONTROLLER_URL is not set') !== -1) {
         showSetupGuide();  // app.py's _CONTROLLER_UNSET message

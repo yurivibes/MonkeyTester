@@ -268,6 +268,113 @@ def fetch_device_frame(device_id):
 
 DEVICE_ID_RE = re.compile(r"[0-9A-Za-z][0-9A-Za-z:._-]{3,}")
 
+# POST /api/device-action/<id> (stream.html remote control): the only
+# actions, keys and values the viewer forwards to the controller's
+# POST /devices/<id>/actions. Coordinates are device pixels.
+DEVICE_ACTION_MAX_COORD = 20000
+DEVICE_ACTION_MAX_DURATION_MS = 10000
+DEVICE_ACTION_MAX_TEXT = 500
+DEVICE_ACTION_KEYCODES = (3, 4, 187)  # Home, Back, Recents
+_COORD = (0, DEVICE_ACTION_MAX_COORD)
+_DURATION = (1, DEVICE_ACTION_MAX_DURATION_MS)
+# action -> ({required int key: (min, max)}, {optional int key: (min, max)})
+DEVICE_ACTION_INT_KEYS = {
+    "tap": ({"x": _COORD, "y": _COORD}, {}),
+    "swipe": ({"x1": _COORD, "y1": _COORD, "x2": _COORD, "y2": _COORD},
+              {"duration_ms": _DURATION}),
+    "long-press": ({"x": _COORD, "y": _COORD}, {"duration_ms": _DURATION}),
+    "keyevent": ({"code": (min(DEVICE_ACTION_KEYCODES), max(DEVICE_ACTION_KEYCODES))}, {}),
+    "text": ({}, {}),
+}
+
+
+def validate_device_action(data):
+    """The controller payload for a remote-control request, or raise
+    ValueError with a message for the page. Only allowlisted actions and
+    their known keys pass; ints are bounded, text is capped; every other
+    key in `data` is dropped."""
+    if not isinstance(data, dict):
+        raise ValueError("send a JSON object")
+    action = data.get("action")
+    if not isinstance(action, str) or action not in DEVICE_ACTION_INT_KEYS:
+        raise ValueError("action must be one of " + ", ".join(DEVICE_ACTION_INT_KEYS))
+    required, optional = DEVICE_ACTION_INT_KEYS[action]
+    payload: dict = {"action": action}
+    for key, (low, high) in [*((k, r) for k, r in required.items()),
+                             *((k, r) for k, r in optional.items() if data.get(k) is not None)]:
+        value = data.get(key)
+        # bool is an int subclass; a float like 10.0 is not an int either.
+        if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+            raise ValueError(f"{key} must be an integer from {low} to {high}")
+        payload[key] = value
+    if action == "keyevent" and payload["code"] not in DEVICE_ACTION_KEYCODES:
+        raise ValueError("code must be one of " + ", ".join(map(str, DEVICE_ACTION_KEYCODES)))
+    if action == "text":
+        text = data.get("text")
+        if not isinstance(text, str) or not text:
+            raise ValueError("text must be a non-empty string")
+        if len(text) > DEVICE_ACTION_MAX_TEXT:
+            raise ValueError(f"text is longer than {DEVICE_ACTION_MAX_TEXT} characters")
+        payload["text"] = text
+    return payload
+
+
+def fetch_device_screen(device_id):
+    """The controller's GET /devices/<id>/screen ({width, height, scale},
+    device pixels). Returns (body, error)."""
+    base = _controller_url()
+    if not base:
+        return None, _CONTROLLER_UNSET
+    status, body = _get_json(f"{base}/devices/{quote(device_id, safe=':')}/screen",
+                             headers=_controller_headers(), timeout=15)
+    if status != 200:
+        return None, f"controller screen size failed (status {status})"
+    try:
+        out: dict = {"width": int(body["width"]), "height": int(body["height"])}
+    except (KeyError, TypeError, ValueError):
+        return None, "controller screen size has no width/height"
+    if isinstance(body.get("scale"), (int, float)) and not isinstance(body.get("scale"), bool):
+        out["scale"] = body["scale"]
+    return out, None
+
+
+def post_device_action(device_id, payload):
+    """POST a validated action to the controller. Returns (status, body):
+    200 with {ok, value}; or the controller's error message as
+    {error, code?} with 400/404/409 passed through, every other upstream
+    failure 502."""
+    base = _controller_url()
+    if not base:
+        return 502, {"error": _CONTROLLER_UNSET}
+    import urllib.error
+    import urllib.request
+    try:
+        req = urllib.request.Request(
+            sec.check_http_url(f"{base}/devices/{quote(device_id, safe=':')}/actions"),
+            data=json.dumps(payload).encode(), method="POST",
+            headers={**_controller_headers(), "Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=30) as resp:  # nosec B310
+            body = json.loads(resp.read().decode() or "{}")
+        if not isinstance(body, dict):
+            raise ValueError("the controller answered with non-object JSON")
+        return 200, {"ok": bool(body.get("ok", True)), "value": body.get("value")}
+    except urllib.error.HTTPError as e:
+        try:
+            err = json.loads(e.read().decode() or "{}").get("error")
+        except (ValueError, AttributeError):
+            err = None
+        if isinstance(err, dict):
+            message, code = str(err.get("message") or ""), err.get("code")
+        else:
+            message, code = (str(err) if err else ""), None
+        out = {"error": message or f"the Mobile Controller answered HTTP {e.code}",
+               "controller_status": e.code}
+        if isinstance(code, str):
+            out["code"] = code
+        return (e.code if e.code in (400, 404, 409) else 502), out
+    except Exception as e:
+        return 502, {"error": f"Mobile Controller unreachable at {base}: {e}"}
+
 SERVICE_NAME = "monkeytester"
 API_VERSION = 1  # of this viewer's /health and /api/status; see AGENTS.md
 CONTROLLER_API_VERSION = 2
@@ -3323,6 +3430,18 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
             self.send_header("Content-Length", str(len(png)))
             self.end_headers()
             self.wfile.write(png)
+        elif path.startswith("/api/device-screen/"):
+            # /api/device-screen/<id> — {width, height, scale} in device pixels,
+            # so stream.html maps clicks right even on a downscaled stream.
+            device_id = unquote(path[len("/api/device-screen/"):])
+            if not DEVICE_ID_RE.fullmatch(device_id):
+                self.send_json_status(400, {"error": "invalid device id"})
+                return
+            screen, err = fetch_device_screen(device_id)
+            if screen is None:
+                self.send_json_status(502, {"error": err})
+                return
+            self.send_json(screen)
         elif path.startswith("/api/pending/"):
             run = path[len("/api/pending/"):]
             device_id = params.get("device", [None])[0]
@@ -3912,6 +4031,9 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
             self.handle_delete_runs()
         elif parsed.path == "/api/press-event":
             self.handle_press_event()
+        elif parsed.path.startswith("/api/device-action/"):
+            # stream.html remote control: tap/swipe/long-press/text/keyevent.
+            self.handle_device_action(unquote(parsed.path[len("/api/device-action/"):]))
         elif parsed.path == "/api/config/build":
             self.handle_build_projects()
         elif parsed.path.startswith("/api/config/build/plugins/") and parsed.path.endswith("/config"):
@@ -3932,6 +4054,25 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
             self._build_call(lambda: _builds().cancel_build(build_id, get_run_result))
         else:
             self.send_error(404)
+
+    def handle_device_action(self, device_id):
+        """POST /api/device-action/<id> {action, ...}: one remote-control input
+        relayed to the controller's POST /devices/<id>/actions (see
+        validate_device_action for what passes). Any signed-in user; the
+        session + same-origin check is the shared _authorize gate."""
+        if not DEVICE_ID_RE.fullmatch(device_id):
+            self.send_json_status(400, {"error": "invalid device id"})
+            return
+        data = self._read_json_body()
+        if data is None:
+            return
+        try:
+            payload = validate_device_action(data)
+        except ValueError as e:
+            self.send_json_status(400, {"error": str(e)})
+            return
+        status, body = post_device_action(device_id, payload)
+        self.send_json_status(status, body)
 
     def _send_plugin_error(self, e):
         """A PluginError from the AI plugin, with the plugin's own code and message
@@ -6119,7 +6260,7 @@ const NAV_ICONS = {
 };
 const NAV_LINKS = [
     { href: '/dashboard', label: 'Dashboard', icon: 'dashboard', paths: ['/', '/dashboard', '/dashboard.html', '/test.html', '/test-b.html', '/logs.html', '/player.html', '/player'] },
-    { href: '/stream.html', label: 'Preview Devices', icon: 'devices', paths: ['/stream.html', '/stream'] },
+    { href: '/stream.html', label: 'Devices', icon: 'devices', paths: ['/stream.html', '/stream'] },
     { href: '/build.html', label: 'Build & Test', icon: 'build', paths: ['/build.html', '/build'], startsRun: true },
 ];
 // The Settings sidebar opens its first entry.
