@@ -95,7 +95,7 @@ class FileRefParseErrorTests(unittest.TestCase):
     def test_empty_ref_is_a_parse_error(self):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertOneFileRefError(
-                ["WAIT: 1", "ESP32: expect", "  GET /x -> 200 @file:", "END"],
+                ["SYSTEM: WAIT 1", "ESP32: expect", "  GET /x -> 200 @file:", "END"],
                 tmp, "has no path after it", 3)
 
     def test_ref_escaping_the_test_dir_is_a_parse_error(self):
@@ -107,7 +107,7 @@ class FileRefParseErrorTests(unittest.TestCase):
     def test_absolute_ref_is_a_parse_error(self):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertOneFileRefError(
-                ["WAIT: 1", "ESP32: expect", "  GET /x -> 200 @file:/elsewhere/a.json", "END"],
+                ["SYSTEM: WAIT 1", "ESP32: expect", "  GET /x -> 200 @file:/elsewhere/a.json", "END"],
                 tmp, "must be relative to the test file's directory", 3)
             # Even an absolute path that points inside the test dir.
             self.assertOneFileRefError(
@@ -158,7 +158,7 @@ class FileRefParseErrorTests(unittest.TestCase):
     def test_escaping_script_ref_is_a_parse_error(self):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertOneFileRefError(
-                ["WAIT: 1", 'ESP32: expect script="@file:../x.json"'],
+                ["SYSTEM: WAIT 1", 'ESP32: expect script="@file:../x.json"'],
                 tmp, "resolves outside the test file's directory", 2)
 
 

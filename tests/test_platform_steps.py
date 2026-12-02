@@ -1,5 +1,6 @@
 """Platform-only steps: `IF IOS: <step>` / `IF ANDROID: <step>` run on that platform
-and are SKIPPED (not failed) on the other one."""
+and are SKIPPED (not failed) on the other one. Also the built-in
+`SYSTEM: HOME|BACK|RECENTS|WAIT <seconds>` step (BACK and RECENTS are Android-only)."""
 import os
 import sys
 import tempfile
@@ -14,8 +15,8 @@ with patch.dict(os.environ, {"VISION_TESTS_DIR": tempfile.mkdtemp()}):
 
 class ParseTests(unittest.TestCase):
     def test_prefix_sets_platform_and_parses_the_rest(self):
-        steps = core.parse_steps(["IF IOS: AI: CLICK Allow button", "if android: WAIT: 2", "WAIT: 1"])
-        self.assertEqual([s["command"] for s in steps], ["AI", "WAIT", "WAIT"])
+        steps = core.parse_steps(["IF IOS: AI: CLICK Allow button", "if android: SYSTEM: WAIT 2", "SYSTEM: WAIT 1"])
+        self.assertEqual([s["command"] for s in steps], ["AI", "SYSTEM", "SYSTEM"])
         self.assertEqual(steps[0]["args"], "CLICK Allow button")
         self.assertEqual(steps[0]["platform"], "ios")
         self.assertEqual(steps[1]["platform"], "android")
@@ -27,7 +28,7 @@ class ParseTests(unittest.TestCase):
             "IF IOS: ESP32: expect",
             "    GET /x -> 200",
             "END",
-            "WAIT: 1",
+            "SYSTEM: WAIT 1",
         ])
         self.assertEqual(len(steps), 2)
         self.assertEqual((steps[0]["command"], steps[0]["plugin"]), ("ESP32", "ESP32"))
@@ -44,20 +45,20 @@ class ParseTests(unittest.TestCase):
 class BlockParseTests(unittest.TestCase):
     def test_block_gives_every_step_inside_its_platform(self):
         steps = core.parse_steps([
-            "WAIT: 1",
+            "SYSTEM: WAIT 1",
             "IF IOS:",
             " DIFF: SNAPSHOT prompt",
             " # a comment",
             " AI: CLICK Allow button",
             "END IF IOS",
             "IF ANDROID:",
-            "  WAIT: 2",
+            "  SYSTEM: WAIT 2",
             "end if",
-            "WAIT: 3",
+            "SYSTEM: WAIT 3",
         ])
         self.assertEqual([(s["command"], s.get("platform")) for s in steps], [
-            ("WAIT", None), ("DIFF", "ios"), ("AI", "ios"),
-            ("WAIT", "android"), ("WAIT", None),
+            ("SYSTEM", None), ("DIFF", "ios"), ("AI", "ios"),
+            ("SYSTEM", "android"), ("SYSTEM", None),
         ])
         self.assertFalse(any("error" in s for s in steps))
         self.assertEqual(steps[2]["raw"], "AI: CLICK Allow button")
@@ -69,7 +70,7 @@ class BlockParseTests(unittest.TestCase):
             "  ESP32: expect",
             "      GET /x -> 200",
             "  END",
-            "  WAIT: 1",
+            "  SYSTEM: WAIT 1",
             "END IF",
         ])
         self.assertEqual(len(steps), 2)
@@ -78,7 +79,7 @@ class BlockParseTests(unittest.TestCase):
         self.assertNotIn("error", steps[0])
 
     def test_same_platform_prefix_inside_block_is_fine(self):
-        steps = core.parse_steps(["IF IOS:", "IF IOS: WAIT: 1", "END IF"])
+        steps = core.parse_steps(["IF IOS:", "IF IOS: SYSTEM: WAIT 1", "END IF"])
         self.assertEqual(steps[0]["platform"], "ios")
         self.assertNotIn("error", steps[0])
 
@@ -89,24 +90,24 @@ class BlockParseTests(unittest.TestCase):
         self.assertNotIn("platform", errors[0])  # fails on every device
 
     def test_unclosed_block(self):
-        self.assertOneError(["IF IOS:", "WAIT: 1"], "has no END IF")
+        self.assertOneError(["IF IOS:", "SYSTEM: WAIT 1"], "has no END IF")
 
     def test_stray_end_if(self):
-        self.assertOneError(["WAIT: 1", "END IF"], "does not close an IF block")
+        self.assertOneError(["SYSTEM: WAIT 1", "END IF"], "does not close an IF block")
 
     def test_mismatched_end_if(self):
-        self.assertOneError(["IF IOS:", "WAIT: 1", "END IF ANDROID"], "does not match")
+        self.assertOneError(["IF IOS:", "SYSTEM: WAIT 1", "END IF ANDROID"], "does not match")
 
     def test_nested_block(self):
-        self.assertOneError(["IF IOS:", "IF ANDROID:", "WAIT: 1", "END IF"], "don't nest")
+        self.assertOneError(["IF IOS:", "IF ANDROID:", "SYSTEM: WAIT 1", "END IF"], "don't nest")
 
     def test_other_platform_prefix_inside_block(self):
-        self.assertOneError(["IF IOS:", "IF ANDROID: WAIT: 1", "END IF"], "is for ANDROID")
+        self.assertOneError(["IF IOS:", "IF ANDROID: SYSTEM: WAIT 1", "END IF"], "is for ANDROID")
 
 
 class SkipDecisionTests(unittest.TestCase):
     def test_skip_only_on_the_other_platform(self):
-        ios, android, both = core.parse_steps(["IF IOS: WAIT: 1", "IF ANDROID: WAIT: 1", "WAIT: 1"])
+        ios, android, both = core.parse_steps(["IF IOS: SYSTEM: WAIT 1", "IF ANDROID: SYSTEM: WAIT 1", "SYSTEM: WAIT 1"])
         with patch.dict(os.environ, {"DEVICE_PLATFORM": "android"}):
             self.assertEqual(core.step_skipped_on_platform(ios), "Only runs on iOS")
             self.assertIsNone(core.step_skipped_on_platform(android))
@@ -114,6 +115,154 @@ class SkipDecisionTests(unittest.TestCase):
         with patch.dict(os.environ, {"DEVICE_PLATFORM": "ios"}):
             self.assertIsNone(core.step_skipped_on_platform(ios))
             self.assertEqual(core.step_skipped_on_platform(android), "Only runs on Android")
+
+
+class SystemParseTests(unittest.TestCase):
+    def one(self, line):
+        steps = core.parse_steps([line])
+        self.assertEqual(len(steps), 1)
+        return steps[0]
+
+    def assertParseError(self, line, message):
+        self.assertEqual(self.one(line).get("error"), message)
+
+    def test_each_action(self):
+        for line, action in (("SYSTEM: HOME", "HOME"), ("SYSTEM: BACK", "BACK"),
+                             ("SYSTEM: RECENTS", "RECENTS")):
+            step = self.one(line)
+            self.assertNotIn("error", step)
+            self.assertEqual((step["command"], step["system"], step["args"]), ("SYSTEM", action, action))
+        step = self.one("SYSTEM: WAIT 2")
+        self.assertEqual((step["command"], step["system"], step["seconds"], step["args"]),
+                         ("SYSTEM", "WAIT", 2.0, "WAIT 2"))
+        self.assertEqual(self.one("SYSTEM: WAIT 2.5")["seconds"], 2.5)
+        self.assertEqual(self.one("SYSTEM: WAIT 0")["seconds"], 0.0)
+
+    def test_command_and_action_are_case_insensitive(self):
+        for line in ("system: home", "System: Home", "SYSTEM: hOmE"):
+            step = self.one(line)
+            self.assertEqual((step["command"], step["system"], step["args"]), ("SYSTEM", "HOME", "HOME"))
+            self.assertNotIn("error", step)
+        step = self.one("system: wait 1.5")
+        self.assertEqual((step["system"], step["seconds"], step["args"]), ("WAIT", 1.5, "WAIT 1.5"))
+
+    def test_missing_action(self):
+        self.assertParseError("SYSTEM:", "SYSTEM: at line 1 needs an action: HOME, BACK, RECENTS "
+                                         "or WAIT <seconds>")
+        self.assertParseError("SYSTEM:   ", "SYSTEM: at line 1 needs an action: HOME, BACK, RECENTS "
+                                            "or WAIT <seconds>")
+
+    def test_unknown_action(self):
+        self.assertParseError("SYSTEM: LOCK", "SYSTEM: LOCK at line 1 is not a system action; "
+                                              "use HOME, BACK, RECENTS or WAIT <seconds>")
+
+    def test_key_actions_take_no_arguments(self):
+        for action in ("HOME", "BACK", "RECENTS"):
+            self.assertParseError(f"SYSTEM: {action} now",
+                                  f"SYSTEM: {action} at line 1 takes no arguments")
+        self.assertParseError("SYSTEM: home twice", "SYSTEM: HOME at line 1 takes no arguments")
+
+    def test_wait_needs_a_finite_non_negative_number(self):
+        msg = "SYSTEM: WAIT at line 1 needs a number of seconds (e.g. SYSTEM: WAIT 2)"
+        for line in ("SYSTEM: WAIT", "SYSTEM: WAIT abc", "SYSTEM: WAIT -1", "SYSTEM: WAIT nan",
+                     "SYSTEM: WAIT inf", "SYSTEM: WAIT -inf", "SYSTEM: WAIT 2 3", "SYSTEM: WAIT 2s"):
+            self.assertParseError(line, msg)
+
+    def test_bare_wait_is_removed(self):
+        self.assertParseError("WAIT: 2", "WAIT: at line 1 moved to SYSTEM: WAIT <seconds> "
+                                         "(write SYSTEM: WAIT 2)")
+        self.assertParseError("wait: 0.5", "WAIT: at line 1 moved to SYSTEM: WAIT <seconds> "
+                                           "(write SYSTEM: WAIT 0.5)")
+        steps = core.parse_steps(["SYSTEM: HOME", "", "WAIT: 3"])
+        self.assertEqual(steps[1]["error"], "WAIT: at line 3 moved to SYSTEM: WAIT <seconds> "
+                                            "(write SYSTEM: WAIT 3)")
+
+    def test_errors_carry_the_line_number(self):
+        steps = core.parse_steps(["SYSTEM: HOME", "# c", "SYSTEM: JUMP"])
+        self.assertIn("at line 3", steps[1]["error"])
+
+    def test_if_prefix_and_block(self):
+        steps = core.parse_steps(["IF IOS: SYSTEM: HOME", "if android: system: back",
+                                  "IF ANDROID:", "  SYSTEM: RECENTS", "END IF"])
+        self.assertEqual([(s["system"], s["platform"]) for s in steps],
+                         [("HOME", "ios"), ("BACK", "android"), ("RECENTS", "android")])
+        self.assertFalse(any("error" in s for s in steps))
+
+    def test_system_and_wait_are_reserved(self):
+        self.assertLessEqual({"SYSTEM", "WAIT"}, core.plugin_client.RESERVED_STEP_NAMES)
+        self.assertNotIn("plugin", self.one("SYSTEM: HOME"))
+
+
+class SystemExecuteTests(unittest.TestCase):
+    def run_step(self, line, platform, key_reply=(True, None)):
+        step = core.parse_steps([line])[0]
+        with patch.dict(os.environ, {"DEVICE_PLATFORM": platform}), \
+             patch.object(core.controller, "_action_result",
+                          return_value=(key_reply[0], {"ok": True, "value": key_reply[1]})) as action, \
+             patch.object(core.time, "sleep") as sleep, \
+             patch("builtins.print") as out:
+            ok = core.execute_step(step)
+        log = "\n".join(" ".join(str(a) for a in c.args) for c in out.call_args_list)
+        return ok, action, sleep, log
+
+    def test_android_keys(self):
+        for action, code in (("HOME", 3), ("BACK", 4), ("RECENTS", 187)):
+            ok, key, _, log = self.run_step(f"SYSTEM: {action}", "android")
+            self.assertTrue(ok, log)
+            key.assert_called_once_with("keyevent", code=str(code))
+            self.assertIn(f"-> SYSTEM {action}", log)
+
+    def test_ios_home_presses_key_3(self):
+        ok, key, _, log = self.run_step("SYSTEM: HOME", "ios")
+        self.assertTrue(ok, log)
+        key.assert_called_once_with("keyevent", code="3")
+
+    def test_recents_is_skipped_on_ios_and_never_pressed(self):
+        step = core.parse_steps(["SYSTEM: RECENTS"])[0]
+        with patch.dict(os.environ, {"DEVICE_PLATFORM": "ios"}):
+            self.assertEqual(core.step_skipped_on_platform(step), "Only runs on Android")
+        with patch.dict(os.environ, {"DEVICE_PLATFORM": "android"}):
+            self.assertIsNone(core.step_skipped_on_platform(step))
+        ok, key, _, _ = self.run_step("SYSTEM: RECENTS", "ios")
+        self.assertTrue(ok)
+        key.assert_not_called()
+
+    def test_a_skipped_key_press_fails(self):
+        ok, _, _, log = self.run_step("SYSTEM: HOME", "android",
+                                      key_reply=(True, {"skipped": "keyevent 3 not mapped"}))
+        self.assertFalse(ok)
+        self.assertIn("controller skipped it", log)
+
+    def test_a_failed_key_press_fails(self):
+        ok, _, _, _ = self.run_step("SYSTEM: HOME", "android", key_reply=(False, None))
+        self.assertFalse(ok)
+
+    def test_back_is_skipped_on_ios_and_never_pressed(self):
+        step = core.parse_steps(["SYSTEM: BACK"])[0]
+        with patch.dict(os.environ, {"DEVICE_PLATFORM": "ios"}):
+            self.assertEqual(core.step_skipped_on_platform(step), "Only runs on Android")
+        with patch.dict(os.environ, {"DEVICE_PLATFORM": "android"}):
+            self.assertIsNone(core.step_skipped_on_platform(step))
+        ok, key, _, _ = self.run_step("SYSTEM: BACK", "ios")
+        self.assertTrue(ok)
+        key.assert_not_called()
+        home = core.parse_steps(["SYSTEM: HOME"])[0]
+        with patch.dict(os.environ, {"DEVICE_PLATFORM": "ios"}):
+            self.assertIsNone(core.step_skipped_on_platform(home))
+
+    def test_wait_sleeps(self):
+        for platform in ("android", "ios"):
+            ok, key, sleep, log = self.run_step("SYSTEM: WAIT 2.5", platform)
+            self.assertTrue(ok)
+            sleep.assert_called_once_with(2.5)
+            key.assert_not_called()
+            self.assertIn("-> SYSTEM WAIT complete (2.5s)", log)
+
+    def test_parse_error_fails(self):
+        ok, key, sleep, _ = self.run_step("WAIT: 1", "android")
+        self.assertFalse(ok)
+        key.assert_not_called()
+        sleep.assert_not_called()
 
 
 class RunSingleTestTests(unittest.TestCase):
@@ -132,7 +281,7 @@ class RunSingleTestTests(unittest.TestCase):
         case.mkdir()
         (case / "INSTRUCTION.txt").write_text("MODE: once\n")
         self.test = case / "01_a.txt"
-        self.test.write_text("WAIT: 0\nIF IOS: AI: CLICK Allow button\nIF ANDROID: WAIT: 0\nWAIT: 0\n")
+        self.test.write_text("SYSTEM: WAIT 0\nIF IOS: AI: CLICK Allow button\nIF ANDROID: SYSTEM: WAIT 0\nSYSTEM: WAIT 0\n")
 
     def run_on(self, platform, step_ok=True):
         executed = []
@@ -146,7 +295,7 @@ class RunSingleTestTests(unittest.TestCase):
     def test_android_skips_ios_steps_and_passes(self):
         (success, results, *_), executed = self.run_on("android")
         self.assertTrue(success)
-        self.assertEqual(executed, ["WAIT: 0", "IF ANDROID: WAIT: 0", "WAIT: 0"])
+        self.assertEqual(executed, ["SYSTEM: WAIT 0", "IF ANDROID: SYSTEM: WAIT 0", "SYSTEM: WAIT 0"])
         statuses = [r["status"] for r in results]
         self.assertEqual(statuses, ["PASS", "SKIPPED", "PASS", "PASS"])
         self.assertEqual(results[1]["reason"], "Only runs on iOS")
@@ -154,22 +303,22 @@ class RunSingleTestTests(unittest.TestCase):
     def test_ios_runs_ios_steps_and_skips_android_ones(self):
         (success, results, *_), executed = self.run_on("ios")
         self.assertTrue(success)
-        self.assertEqual(executed, ["WAIT: 0", "IF IOS: AI: CLICK Allow button", "WAIT: 0"])
+        self.assertEqual(executed, ["SYSTEM: WAIT 0", "IF IOS: AI: CLICK Allow button", "SYSTEM: WAIT 0"])
         self.assertEqual([r["status"] for r in results], ["PASS", "PASS", "SKIPPED", "PASS"])
 
     def test_block_form_runs_only_on_its_platform(self):
-        self.test.write_text("WAIT: 0\nIF IOS:\n AI: CLICK Allow button\n WAIT: 2\nEND IF IOS\n"
-                             "IF ANDROID:\n WAIT: 1\nEND IF\nWAIT: 0\n")
+        self.test.write_text("SYSTEM: WAIT 0\nIF IOS:\n AI: CLICK Allow button\n SYSTEM: WAIT 2\nEND IF IOS\n"
+                             "IF ANDROID:\n SYSTEM: WAIT 1\nEND IF\nSYSTEM: WAIT 0\n")
         (success, results, *_), executed = self.run_on("android")
         self.assertTrue(success)
-        self.assertEqual(executed, ["WAIT: 0", "WAIT: 1", "WAIT: 0"])
+        self.assertEqual(executed, ["SYSTEM: WAIT 0", "SYSTEM: WAIT 1", "SYSTEM: WAIT 0"])
         self.assertEqual([r["status"] for r in results], ["PASS", "SKIPPED", "SKIPPED", "PASS", "PASS"])
         (success, results, *_), executed = self.run_on("ios")
         self.assertTrue(success)
-        self.assertEqual(executed, ["WAIT: 0", "AI: CLICK Allow button", "WAIT: 2", "WAIT: 0"])
+        self.assertEqual(executed, ["SYSTEM: WAIT 0", "AI: CLICK Allow button", "SYSTEM: WAIT 2", "SYSTEM: WAIT 0"])
 
     def test_unclosed_block_fails_the_test(self):
-        self.test.write_text("WAIT: 0\nIF IOS:\n AI: CLICK Allow button\n")
+        self.test.write_text("SYSTEM: WAIT 0\nIF IOS:\n AI: CLICK Allow button\n")
         # The real execute_step fails a step that carries a parse error.
         with patch.dict(os.environ, {"DEVICE_PLATFORM": "android"}), \
              patch.object(core.controller, "restart_app", return_value=True), \
@@ -179,6 +328,16 @@ class RunSingleTestTests(unittest.TestCase):
                                                         record_video=False)
         self.assertFalse(success)
         self.assertIn("has no END IF", results[-1]["step"]["error"])
+
+    def test_system_back_is_skipped_on_ios_like_an_android_step(self):
+        self.test.write_text("SYSTEM: HOME\nSYSTEM: BACK\nSYSTEM: WAIT 0\n")
+        (success, results, *_), executed = self.run_on("ios")
+        self.assertTrue(success)
+        self.assertEqual(executed, ["SYSTEM: HOME", "SYSTEM: WAIT 0"])
+        self.assertEqual([r["status"] for r in results], ["PASS", "SKIPPED", "PASS"])
+        self.assertEqual(results[1]["reason"], "Only runs on Android")
+        (success, results, *_), executed = self.run_on("android")
+        self.assertEqual(executed, ["SYSTEM: HOME", "SYSTEM: BACK", "SYSTEM: WAIT 0"])
 
     def test_a_failing_platform_step_still_fails_the_test(self):
         (success, results, *_), _ = self.run_on("ios", step_ok=False)

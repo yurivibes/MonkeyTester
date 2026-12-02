@@ -14,6 +14,7 @@ import sys
 import json
 import time
 import glob
+import math
 import re
 import shlex
 import shutil
@@ -1356,6 +1357,59 @@ def _removed_diff_step_error(step, args, line_num):
             f'"{plugin_client.DIFF_PLUGIN_NAME}: {step}{rest}" (line {line_num})')
 
 
+def _removed_wait_step_error(args, line_num):
+    """The parse error for a retired bare `WAIT: <n>` line: pauses are
+    `SYSTEM: WAIT <seconds>` now."""
+    n = args.strip() or "<n>"
+    return f"WAIT: at line {line_num} moved to SYSTEM: WAIT <seconds> (write SYSTEM: WAIT {n})"
+
+
+SYSTEM_ACTIONS = ("HOME", "BACK", "RECENTS", "WAIT")
+# Android key codes the SYSTEM: key actions press through controller.keyevent.
+SYSTEM_KEYCODES = {"HOME": 3, "BACK": 4, "RECENTS": 187}
+# Android-only SYSTEM actions: skipped on iOS like an `IF ANDROID:` step. The
+# iPhone has no back button, and WDA cannot double-press Home fast enough to
+# open the App Switcher (each press blocks ~0.5 s), so RECENTS is Android-only.
+SYSTEM_ANDROID_ONLY = ("BACK", "RECENTS")
+
+
+def _parse_system_step(step, args, line_num):
+    """Fill in a `SYSTEM: <action>` step: HOME, BACK, RECENTS (no arguments)
+    or WAIT <seconds> (a finite number >= 0, float allowed). The action is
+    matched case-insensitively and stored upper-case in step['system'] (and
+    step['seconds'] for WAIT; step['args'] becomes the normalised text). A
+    bad line gets step['error'] instead (it fails when executed)."""
+    parts = args.split()
+    if not parts:
+        step['error'] = (f"SYSTEM: at line {line_num} needs an action: HOME, BACK, "
+                         f"RECENTS or WAIT <seconds>")
+        return
+    action, rest = parts[0].upper(), parts[1:]
+    if action not in SYSTEM_ACTIONS:
+        step['error'] = (f"SYSTEM: {parts[0]} at line {line_num} is not a system action; "
+                         f"use HOME, BACK, RECENTS or WAIT <seconds>")
+        return
+    if action == "WAIT":
+        seconds = None
+        if len(rest) == 1:
+            try:
+                seconds = float(rest[0])
+            except ValueError:
+                seconds = None
+        if seconds is None or not math.isfinite(seconds) or seconds < 0:
+            step['error'] = (f"SYSTEM: WAIT at line {line_num} needs a number of seconds "
+                             f"(e.g. SYSTEM: WAIT 2)")
+            return
+        step['seconds'] = seconds
+        step['args'] = f"WAIT {rest[0]}"
+    elif rest:
+        step['error'] = f"SYSTEM: {action} at line {line_num} takes no arguments"
+        return
+    else:
+        step['args'] = action
+    step['system'] = action
+
+
 def parse_steps(lines, test_dir=None):
     """Turn test-file lines into steps: {line, command, args, raw}.
 
@@ -1371,7 +1425,12 @@ def parse_steps(lines, test_dir=None):
     line and the replacement (its inline block is still consumed, so the
     block lines don't turn into steps); so are bare `VERIFY:` / `CLICK:` /
     `INPUT:` lines (replacement `AI: CLICK <text>`) and bare `SNAPSHOT:` /
-    `ASSERT_LAYOUT:` lines (replacement `DIFF: SNAPSHOT <args>`).
+    `ASSERT_LAYOUT:` lines (replacement `DIFF: SNAPSHOT <args>`) and bare
+    `WAIT: <n>` lines (replacement `SYSTEM: WAIT <n>`).
+
+    `SYSTEM: HOME|BACK|RECENTS|WAIT <seconds>` is the built-in system step
+    (see _parse_system_step / _run_system_step); a bad action or argument is
+    a parse error.
 
     Blank and `#` lines are skipped. A plugin step whose next non-blank line is
     indented deeper than the step carries an inline block: the lines up to a
@@ -1460,6 +1519,10 @@ def parse_steps(lines, test_dir=None):
             step['error'] = _removed_vision_step_error(cmd, args, line_num)
         elif cmd in plugin_client.DIFF_PLUGIN_STEPS:
             step['error'] = _removed_diff_step_error(cmd, args, line_num)
+        elif cmd == "WAIT":
+            step['error'] = _removed_wait_step_error(args, line_num)
+        elif cmd == "SYSTEM":
+            _parse_system_step(step, args, line_num)
         if block_platform and platform and platform != block_platform:
             step['error'] = (f"Line {line_num} is for {platform.upper()} but sits inside the "
                              f"IF {block_platform.upper()}: block opened at line {block_line}")
@@ -1507,8 +1570,12 @@ def parse_steps(lines, test_dir=None):
 
 def step_skipped_on_platform(step):
     """The skip reason when `step` is for another platform (`IF IOS:` /
-    `IF ANDROID:` prefix), else None."""
+    `IF ANDROID:` prefix), else None. `SYSTEM: BACK` and `SYSTEM: RECENTS` are
+    Android-only (SYSTEM_ANDROID_ONLY), so on iOS they are skipped the same way."""
     platform = step.get('platform')
+    if (not platform and step.get('command') == "SYSTEM" and step.get('system') in SYSTEM_ANDROID_ONLY
+            and not step.get('error')):
+        platform = "android"
     if not platform or platform == _device_platform():
         return None
     return f"Only runs on {'iOS' if platform == 'ios' else 'Android'}"
@@ -1959,6 +2026,34 @@ def _record_result_detail(result):
               f"{result['message']}")
 
 
+def _run_system_step(step):
+    """Run a parsed `SYSTEM:` step (see _parse_system_step). HOME/BACK/RECENTS
+    press Android key codes 3/4/187 through controller.press_key (the
+    controller maps HOME to the Home button on iOS). BACK and RECENTS on iOS
+    are skipped by step_skipped_on_platform; if one reaches here anyway it is
+    reported as skipped, not failed. A controller that answers a press with
+    {skipped} fails the step. WAIT sleeps step['seconds']."""
+    action = step.get('system')
+    print(f"  [{_ts()}] -> SYSTEM {step['args']}")
+    if action == "WAIT":
+        seconds = step['seconds']
+        time.sleep(seconds)
+        print(f"  [{_ts()}] -> SYSTEM WAIT complete ({seconds:g}s)")
+        return True
+    if action in SYSTEM_ANDROID_ONLY and _device_platform() == "ios":
+        print(f"  [{_ts()}] -> SKIPPED: Only runs on Android")
+        return True
+    ok, skipped = controller.press_key(SYSTEM_KEYCODES[action])
+    if not ok:
+        print(f"  [{_ts()}] -> ERROR: SYSTEM {action} failed")
+        return False
+    if skipped:
+        print(f"  [{_ts()}] -> ERROR: SYSTEM {action}: controller skipped it ({skipped})")
+        return False
+    print(f"  [{_ts()}] -> SYSTEM {action} complete")
+    return True
+
+
 def execute_step(step):
     """Execute a single test step."""
     cmd = step['command']
@@ -2155,13 +2250,8 @@ def execute_step(step):
         print(f"  [{_ts()}] -> SWIPE {direction} complete")
         return True
 
-    elif cmd == "WAIT":
-        seconds = float(args.strip())
-        debug_print(f"WAIT: sleeping for {seconds}s")
-        print(f"  [{_ts()}] [{step['line']}] WAITING {seconds}s")
-        time.sleep(seconds)
-        print(f"  [{_ts()}] -> WAIT complete ({seconds}s)")
-        return True
+    elif cmd == "SYSTEM":
+        return _run_system_step(step)
 
     elif cmd == "SCRIPT":
         # Run a shell command on this host. Device tools such as adb are not here;

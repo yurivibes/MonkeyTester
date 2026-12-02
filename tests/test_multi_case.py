@@ -27,7 +27,7 @@ from tests.test_app_api import ServerCase
 PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 32
 
 
-def part(path, content=b"WAIT: 0\n"):
+def part(path, content=b"SYSTEM: WAIT 0\n"):
     return {"filename": os.path.basename(path), "path": path, "content": content}
 
 
@@ -112,9 +112,9 @@ class MultiCaseUploadTests(ServerCase):
             {"device_mode": "android", "build_request": BUILD_ID},
             [("apk", "app.apk", b"PK"),
              ("tests", "eula/INSTRUCTION.txt", b"MODE: once\n"),
-             ("tests", "eula/t.txt", b"WAIT: 0\n"),
+             ("tests", "eula/t.txt", b"SYSTEM: WAIT 0\n"),
              ("tests", "prov/INSTRUCTION.txt", b"CLEAR_DATA: first\n"),
-             ("tests", "prov/01_a.txt", b"WAIT: 0\n"),
+             ("tests", "prov/01_a.txt", b"SYSTEM: WAIT 0\n"),
              ("snapshots", "prov/snapshots/android/443x980@2.438x/s.png", PNG)])
         req = urllib.request.Request(f"http://127.0.0.1:{self.port}/api/run-test", data=body,
                                      method="POST", headers={"Content-Type": ctype})
@@ -138,7 +138,7 @@ def make_cases(root, cases):
         d.mkdir(parents=True)
         (d / "INSTRUCTION.txt").write_text("MODE: once\n")
         for t in tests:
-            (d / t).write_text("WAIT: 0\n")
+            (d / t).write_text("SYSTEM: WAIT 0\n")
 
 
 class RunnerDiscoveryTests(unittest.TestCase):
@@ -281,7 +281,7 @@ class CaseAppDataTests(unittest.TestCase):
         case.mkdir()
         (case / "INSTRUCTION.txt").write_text("MODE: once\n")
         for n in ("1.txt", "2.txt"):
-            (case / n).write_text("WAIT: 0\n")
+            (case / n).write_text("SYSTEM: WAIT 0\n")
         core._multi_case_root = None
         tests = [str(case / "1.txt"), str(case / "2.txt")]
         self.assertEqual([core.should_clear_app_data(t) for t in tests], [True, True])

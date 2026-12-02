@@ -247,7 +247,7 @@ them from a test with a step whose command is the plugin's name:
 `<PLUGIN-NAME>: <action> [key=value …] [device=<id>] [timeout=<s>]`, e.g.
 `ESP32-SERVER: expect`. Plugin names are UPPERCASE (`[A-Z0-9][A-Z0-9_-]{0,63}`; the viewer
 refuses a lowercase name with 400 `bad_request`) and may not be a built-in step command
-(CLICK, VERIFY, WAIT, IF, END, …: 400 `reserved_name`). The colon is required. The old
+(CLICK, VERIFY, SYSTEM, WAIT, IF, END, …: 400 `reserved_name`). The colon is required. The old
 `PLUGIN: <name> <action>` step was removed: it is a parse error naming the replacement.
 The vision steps run under the AI plugin's name (default `AI`, renamable):
 `AI: VERIFY <text>`, `AI: CLICK <text>`, `AI: INPUT <field> "<text>"` — bare `VERIFY:`,
@@ -519,6 +519,11 @@ Setup:
   steps, wrap them in a block: a line `IF IOS:` (or `IF ANDROID:`), the steps,
   then `END IF` (or `END IF IOS`). Blocks don't nest, and a missing or
   mismatched `END IF` fails the test.
+- System steps are built in: `SYSTEM: HOME` (leave the app), `SYSTEM: BACK`
+  (Android back button; skipped on iOS like an `IF ANDROID:` step),
+  `SYSTEM: RECENTS` (app switcher; Android only, skipped on iOS the same
+  way) and `SYSTEM: WAIT <seconds>` (`SYSTEM: WAIT 2.5`).
+  The old bare `WAIT: <n>` step is a parse error naming the replacement.
 - Screen recordings are made on the controller and downloaded to the run's
   outputs dir when recording stops.
 

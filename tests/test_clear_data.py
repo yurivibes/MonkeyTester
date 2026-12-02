@@ -17,20 +17,20 @@ def make_case(root, instruction, names=("01_a.txt", "02_b.txt", "03_c.txt")):
     case.mkdir()
     (case / "INSTRUCTION.txt").write_text(instruction)
     for n in names:
-        (case / n).write_text("WAIT: 0\n")
+        (case / n).write_text("SYSTEM: WAIT 0\n")
     return case, [str(case / n) for n in names]
 
 
 class HeaderParsingTests(unittest.TestCase):
     def test_defaults(self):
-        opts, body = core.parse_instruction_options("WAIT: 1\n")
+        opts, body = core.parse_instruction_options("SYSTEM: WAIT 1\n")
         self.assertEqual(opts, {"mode": "everytime", "clear_data": "everytime",
                                 "reinstall_app": False, "device": []})
-        self.assertIn("WAIT: 1", body)
+        self.assertIn("SYSTEM: WAIT 1", body)
 
     def test_both_keys_any_order_with_comments(self):
         opts, body = core.parse_instruction_options(
-            "# setup\nCLEAR_DATA: first\n\nMODE: once\nWAIT: 1\n")
+            "# setup\nCLEAR_DATA: first\n\nMODE: once\nSYSTEM: WAIT 1\n")
         self.assertEqual(opts, {"mode": "once", "clear_data": "first",
                                 "reinstall_app": False, "device": []})
         self.assertNotIn("CLEAR_DATA", body)
@@ -38,7 +38,7 @@ class HeaderParsingTests(unittest.TestCase):
         self.assertEqual(len(core.parse_steps(body.strip().split("\n"))), 1)
 
     def test_header_ends_at_first_step(self):
-        opts, body = core.parse_instruction_options("MODE: once\nWAIT: 1\nCLEAR_DATA: first\n")
+        opts, body = core.parse_instruction_options("MODE: once\nSYSTEM: WAIT 1\nCLEAR_DATA: first\n")
         self.assertEqual(opts["clear_data"], "everytime")
         self.assertIn("CLEAR_DATA: first", body)
 
@@ -47,7 +47,7 @@ class HeaderParsingTests(unittest.TestCase):
         self.assertEqual(opts["clear_data"], "everytime")
 
     def test_reinstall_app_header(self):
-        opts, body = core.parse_instruction_options("REINSTALL_APP: true\nWAIT: 1\n")
+        opts, body = core.parse_instruction_options("REINSTALL_APP: true\nSYSTEM: WAIT 1\n")
         self.assertTrue(opts["reinstall_app"])
         self.assertNotIn("REINSTALL_APP", body)
         self.assertEqual(len(core.parse_steps(body.strip().split("\n"))), 1)
