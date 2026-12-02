@@ -19,6 +19,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse, quote, unquote
 
 import builds
+import recorder
 import security_utils as sec
 import viewer_auth as auth
 
@@ -1399,6 +1400,138 @@ def ai_plugin_client(cfg=None):
         raise pc.PluginError(AI_NOT_CONFIGURED, "not_configured")
     key = ai_pairing_token(cfg)
     return pc, pc.PluginClient(pc.AI_PLUGIN_NAME, url, token=key or None)
+
+
+# ─── Devices page → Record test (recorder.py holds the recordings) ───
+# The AI plugins a recording can use. Only the configured one for now
+# (config.json visual_plugin_url); its id is the viewer's internal name for
+# it, the label its /health plugin.name. The request field `plugin` and the
+# dropdown already take a list, so a second AI plugin needs no page change.
+RECORD_AI_TIMEOUT = 120  # seconds per AI call (a model may load first)
+
+
+def record_ai_plugins():
+    """GET /api/record/plugins → {plugins: [{id, label, ok, commands,
+    error}], error}. ok = usable for recording (answers /health and
+    advertises step commands); error says why not (shown on the page)."""
+    pc = _plugin_client()
+    try:
+        _, client = ai_plugin_client()
+    except pc.PluginError as e:
+        return {"plugins": [], "error": e.message}
+    entry = {"id": pc.AI_PLUGIN_NAME, "label": pc.AI_PLUGIN_NAME, "ok": False,
+             "commands": [], "error": None}
+    try:
+        health = client.health(timeout=5)
+    except pc.PluginError as e:
+        entry["error"] = f"the AI plugin does not answer: {e.message}"
+        return {"plugins": [entry], "error": None}
+    name = (health.get("plugin") or {}).get("name") if isinstance(health.get("plugin"), dict) else None
+    if isinstance(name, str) and recorder.PREFIX_RE.fullmatch(name):
+        entry["label"] = name
+    entry["commands"] = recorder.parse_commands(health)
+    if not entry["commands"]:
+        entry["error"] = ("this AI plugin advertises no step commands — update the AI plugin "
+                          "(no_commands)")
+    else:
+        entry["ok"] = True
+    return {"plugins": [entry], "error": None}
+
+
+def record_start(user, data):
+    """POST /api/record/start {device, plugin} → {recording: id}. Reads the
+    plugin's /health now and keeps its commands + name with the recording."""
+    if not isinstance(data, dict):
+        raise recorder.RecorderError(400, "send a JSON object", "bad_request")
+    device, plugin = data.get("device"), data.get("plugin")
+    if not isinstance(device, str) or not DEVICE_ID_RE.fullmatch(device):
+        raise recorder.RecorderError(400, "invalid device id", "bad_request")
+    pc = _plugin_client()
+    if plugin != pc.AI_PLUGIN_NAME:
+        raise recorder.RecorderError(400, f"unknown AI plugin {plugin!r}", "unknown_plugin")
+    try:
+        _, client = ai_plugin_client()
+        health = client.health(timeout=5)
+    except pc.PluginError as e:
+        status = 400 if e.code == "not_configured" else 502
+        raise recorder.RecorderError(status, e.message, e.code) from None
+    commands = recorder.parse_commands(health)
+    if not commands:
+        raise recorder.RecorderError(400, "the AI plugin advertises no step commands — update "
+                                          "the AI plugin", "no_commands")
+    name = (health.get("plugin") or {}).get("name") if isinstance(health.get("plugin"), dict) else None
+    if not isinstance(name, str) or not recorder.PREFIX_RE.fullmatch(name):
+        raise recorder.RecorderError(502, "the AI plugin's /health has no usable plugin.name",
+                                     "bad_response")
+    device_name = device
+    for d in cached_controller_devices() or []:
+        if isinstance(d, dict) and d.get("id") == device:
+            device_name = device_display_name(d)
+            break
+    rec = recorder.start(user, device, device_name, plugin, name, commands)
+    return {"recording": rec.id}
+
+
+def record_describe(client):
+    """describe(kind, frame, payload) for recorder.build_steps: one
+    /v1/chat/completions call to the AI plugin with the frame as image and
+    the recorder's prompt; returns the reply text."""
+    import base64
+    pc = _plugin_client()
+
+    def describe(kind, frame, payload):
+        content = [{"type": "text", "text": recorder.prompt_for(kind, frame, payload)},
+                   {"type": "image_url", "image_url": {
+                       "url": "data:image/png;base64," + base64.b64encode(frame).decode()}}]
+        reply = client._request("POST", "/v1/chat/completions",
+                                {"messages": [{"role": "user", "content": content}],
+                                 "temperature": 0.0, "max_tokens": 120},
+                                timeout=RECORD_AI_TIMEOUT)
+        try:
+            return str(reply["choices"][0]["message"]["content"] or "")
+        except (KeyError, IndexError, TypeError):
+            raise pc.PluginError("the AI plugin's reply has no choices[0].message.content",
+                                 "bad_response") from None
+    return describe
+
+
+def record_stop(user, rid):
+    """POST /api/record/<id>/stop → {steps, warnings}: the recording is
+    removed, then converted in one batch (one AI call per tap/text/check)."""
+    rec = recorder.stop(user, rid)
+    pc = _plugin_client()
+    failure = None
+    client = None
+    try:
+        _, client = ai_plugin_client()
+    except pc.PluginError as e:
+        failure = e
+    ai_describe = record_describe(client) if client is not None else None
+
+    def describe(kind, frame, payload):
+        if ai_describe is None:
+            raise failure or pc.PluginError(AI_NOT_CONFIGURED, "not_configured")
+        return ai_describe(kind, frame, payload)
+    steps, warnings = recorder.build_steps(rec.actions, rec.prefix, rec.commands, describe)
+    return {"steps": steps, "warnings": warnings}
+
+
+def record_check(user, rid):
+    """POST /api/record/<id>/check: grab a frame, log a `check` → {actions}."""
+    rec = recorder.get(user, rid)
+    recorder.ensure_room(rec)
+    t_start = time.monotonic()
+    png, err = fetch_device_frame(rec.device)
+    if png is None:
+        raise recorder.RecorderError(502, err or "screenshot failed", "frame_failed")
+    return {"actions": recorder.append(rec, "check", {}, t_start, time.monotonic(), png)}
+
+
+def record_pr(user, data):
+    """POST /api/record/pr {project, base, case, new_case, file, content}:
+    forwarded to the project's build plugin POST /repos/<o>/<r>/tests."""
+    info = recorder.last_info(user)
+    return _builds().write_tests(data, info.get("device_name", ""), info.get("plugin", ""))
 
 
 def visual_plugin_info(timeout=6):
@@ -3782,6 +3915,12 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
             self.send_header("Content-Length", str(len(png)))
             self.end_headers()
             self.wfile.write(png)
+        elif path == "/api/record/plugins":
+            # Devices page → Record test: the AI plugins to record with.
+            self.send_json(record_ai_plugins())
+        elif path == "/api/record/projects":
+            # Record test → Open PR: projects whose build plugin can write tests.
+            self._build_call(lambda: _builds().record_projects())
         elif path.startswith("/api/device-screen/"):
             # /api/device-screen/<id> — {width, height, scale} in device pixels,
             # so stream.html maps clicks right even on a downscaled stream.
@@ -4406,6 +4545,9 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
         elif parsed.path.startswith("/api/device-action/"):
             # stream.html remote control: tap/swipe/long-press/text/keyevent.
             self.handle_device_action(unquote(parsed.path[len("/api/device-action/"):]))
+        elif parsed.path.startswith("/api/record/"):
+            # Devices page → Record test: start, check, stop, Open PR.
+            self.handle_record_post(parsed.path)
         elif parsed.path == "/api/apps":
             # Devices page → Apps: raw .apk/.ipa upload, streamed to disk.
             self.handle_app_upload(parse_qs(parsed.query))
@@ -4451,8 +4593,59 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
         except ValueError as e:
             self.send_json_status(400, {"error": str(e)})
             return
+        user = (self.auth_user or {}).get("username")
+        rec = recorder.active(user, device_id) if user else None
+        if rec is None:
+            status, body = post_device_action(device_id, payload)
+            self.send_json_status(status, body)
+            return
+        # Record test: log it with the frame from before the action
+        # (tap/text need it for the AI; the rest convert without one).
+        # Only successful relays are kept.
+        t_start = time.monotonic()
+        try:
+            recorder.ensure_room(rec)
+        except recorder.RecorderError as e:
+            self.send_json_status(e.status, e.body())
+            return
+        frame = None
+        if payload["action"] in ("tap", "text", "long-press"):
+            frame, _err = fetch_device_frame(device_id)
         status, body = post_device_action(device_id, payload)
+        if status == 200:
+            kind = payload["action"]
+            try:
+                count = recorder.append(rec, kind, payload, t_start, time.monotonic(), frame)
+                body = {**body, "recording": {"id": rec.id, "actions": count}}
+            except recorder.RecorderError as e:
+                body = {**body, "recording": {"id": rec.id, "error": e.message}}
         self.send_json_status(status, body)
+
+    def handle_record_post(self, path):
+        """POST /api/record/start, /api/record/<id>/check, /api/record/<id>/stop,
+        /api/record/pr (Devices page → Record test). Signed-in users; the
+        shared _authorize gate (session + same-origin) already ran."""
+        user = (self.auth_user or {}).get("username")
+        if not user:
+            self.send_json_status(401, {"error": "sign in first"})
+            return
+        try:
+            if path == "/api/record/start":
+                data = self._read_json_body()
+                if data is not None:
+                    self.send_json(record_start(user, data))
+            elif path == "/api/record/pr":
+                data = self._read_json_body()
+                if data is not None:
+                    self._build_call(lambda: record_pr(user, data))
+            elif path.endswith("/check"):
+                self.send_json(record_check(user, path[len("/api/record/"):-len("/check")]))
+            elif path.endswith("/stop"):
+                self.send_json(record_stop(user, path[len("/api/record/"):-len("/stop")]))
+            else:
+                self.send_json_status(404, {"error": "not found"})
+        except recorder.RecorderError as e:
+            self.send_json_status(e.status, e.body())
 
     def handle_app_upload(self, params):
         """POST /api/apps?filename=<name>: the raw body (an .apk or .ipa) is

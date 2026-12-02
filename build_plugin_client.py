@@ -13,6 +13,7 @@ cases, start, follow and cancel a build.
     GET  /repos/<owner>/<repo>?branch=    -> the Settings check for one project (+ recipes)
     GET  /repos/<owner>/<repo>/branches   -> every branch, default first
     GET  /repos/<owner>/<repo>/cases?ref= -> mt-tests/<case>/ on that branch (+ recipes)
+    POST /repos/<owner>/<repo>/tests      -> PR with a recorded test (capability write_tests)
     POST /builds                          -> 201 {build_ref, url}
     GET  /builds/<build_ref>              -> {state, conclusion, url, jobs}
     GET  /builds/<build_ref>/log?offset=  -> text/plain, X-Log-Size, X-Log-Complete (capability logs)
@@ -207,6 +208,18 @@ class BuildPluginClient:
         if devices is not None:
             out["devices"] = devices
         return out
+
+    def write_tests(self, repo, payload, timeout=60):
+        """POST /repos/<o>/<r>/tests (capability write_tests): one commit
+        with mt-tests/<case>/<file> (+ INSTRUCTION.txt for a new case) on a
+        new branch, and a PR into `base` -> {ok, branch, pr_url, pr_number}."""
+        body = self._request("POST", repo_path(repo) + "/tests", payload, timeout=timeout)
+        url = body.get("pr_url")
+        if not isinstance(url, str) or not re.match(r"^https?://", url):
+            raise BuildPluginError("POST /tests returned no pr_url", "bad_response", plugin=self.name)
+        number = body.get("pr_number")
+        return {"ok": True, "branch": str(body.get("branch") or ""), "pr_url": url,
+                "pr_number": number if isinstance(number, int) and not isinstance(number, bool) else None}
 
     def start_build(self, repo, branch, platforms, cases, request_id, timeout=30):
         """POST /builds -> {build_ref, url}."""

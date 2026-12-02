@@ -4,7 +4,8 @@ Answers GET /health (api_version 2), GET /devices and GET /devices/events
 (one SSE `devices` event, then keepalives) from DEVICES, a mix of phones,
 simulators and emulators in the shape of the controller's API.md, and
 POST /devices/<id>/actions and POST /devices/<id>/apps (both recorded; see
-do_POST). Every other route is 404. Not a test module (no test_
+do_POST), and GET /devices/<id>/frame (a tiny 1080x2388 PNG, FRAME; counted
+in `frames`). Every other route is 404. Not a test module (no test_
 prefix). Also runnable on its own for a scratch viewer:
 `python3 tests/fake_mobile_controller.py <port>` (loopback only).
 """
@@ -28,6 +29,20 @@ DEVICES = [
 ]
 
 
+def _png(width, height):
+    """A valid 1x1-pixel-data PNG whose IHDR claims width x height (the
+    viewer only reads the header)."""
+    import struct
+    import zlib
+
+    def chunk(kind, data):
+        return (struct.pack(">I", len(data)) + kind + data
+                + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(b"\x00\x00")) + chunk(b"IEND", b""))
+
+
+FRAME = _png(1080, 2388)
 APP_ID = "com.example.app"  # what POST /devices/<id>/apps reports by default
 APP_NAME = "Example"
 
@@ -37,6 +52,7 @@ class FakeMobileController(BaseHTTPRequestHandler):
     actions = []         # POST /devices/<id>/actions as (id, payload, token)
     action_reply = None  # (status, body) to answer actions with; None = ok
     installs = []        # POST /devices/<id>/apps as (id, body bytes, content type, token)
+    frames = []          # device ids of GET /devices/<id>/frame
     app_reply = None     # (status, body) to answer installs with; None = ok + APP_ID/APP_NAME
 
     def log_message(self, *args):
@@ -71,6 +87,15 @@ class FakeMobileController(BaseHTTPRequestHandler):
             except OSError:
                 return
         parts = self.path.split("/")
+        if len(parts) == 4 and parts[1] == "devices" and parts[3] == "frame" \
+                and any(d["id"] == parts[2] for d in type(self).devices):
+            type(self).frames.append(parts[2])
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(FRAME)))
+            self.end_headers()
+            self.wfile.write(FRAME)
+            return
         if len(parts) == 4 and parts[1] == "devices" and parts[3] == "screen" \
                 and any(d["id"] == parts[2] for d in type(self).devices):
             return self.reply(200, {"width": 1080, "height": 2388, "scale": 1})
@@ -116,7 +141,8 @@ def start(devices=None):
     and steer device actions and app installs."""
     handler = type("Fake", (FakeMobileController,), {"devices": list(devices if devices is not None else DEVICES),
                                                      "actions": [], "action_reply": None,
-                                                     "installs": [], "app_reply": None})
+                                                     "installs": [], "app_reply": None,
+                                                     "frames": []})
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()

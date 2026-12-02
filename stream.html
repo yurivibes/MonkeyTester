@@ -19,6 +19,19 @@
 .rc-status { min-height: 1.2em; font-size: 0.85rem; margin: 0; color: var(--text-muted); overflow-wrap: anywhere; }
 .rc-status.rc-error { color: var(--fail); }
 .rc-section .btn-secondary:disabled { opacity: 0.45; cursor: not-allowed; }
+.rc-label { color: var(--text-muted); font-size: 0.85rem; margin: 0; }
+.rc-field {
+    width: 100%; box-sizing: border-box; background: var(--surface); border: 1px solid var(--border);
+    color: var(--text); padding: 8px; border-radius: 6px; font-size: 0.9rem;
+}
+.rc-field:disabled { opacity: 0.6; }
+textarea.rc-field { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; resize: vertical; min-height: 8em; }
+.rec-output { display: flex; flex-direction: column; gap: 6px; }
+.rec-output[hidden] { display: none; }
+.rec-output h3 { margin-top: 8px; }
+.rec-warnings { margin: 0; padding-left: 1.2em; color: var(--fail); font-size: 0.85rem; overflow-wrap: anywhere; }
+.rec-warnings:empty { display: none; }
+#rec-count.rec-live { color: var(--fail); font-weight: 600; }
 #preview-img { touch-action: none; user-select: none; -webkit-user-select: none; -webkit-user-drag: none; cursor: crosshair; }
 .press-overlay { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
 .press-tap {
@@ -107,6 +120,39 @@
         </div>
         <p class="rc-status" id="apps-status" role="status" aria-live="polite"></p>
       </div>
+
+      <div class="rc-section" role="group" aria-labelledby="rec-title">
+        <h3 id="rec-title">Record test</h3>
+        <p class="rc-hint">Records what you do with the remote control above (taps, swipes, long-presses, text, keys). After Stop, the AI plugin turns it into test steps in one batch; pauses longer than 2 s become WAIT steps.</p>
+        <label for="rec-plugin" class="rc-label">AI plugin</label>
+        <select id="rec-plugin" class="rc-field" disabled><option value="">Loading…</option></select>
+        <div class="rc-buttons">
+          <button type="button" class="btn-secondary" id="btn-rec-start" disabled>Start recording</button>
+          <button type="button" class="btn-secondary" id="btn-rec-stop" disabled>Stop</button>
+          <button type="button" class="btn-secondary" id="btn-rec-check" disabled title="Logs a check of what is on the screen now">Add check</button>
+        </div>
+        <p class="rc-hint" id="rec-count" aria-live="polite"></p>
+        <p class="rc-status" id="rec-status" role="status" aria-live="polite"></p>
+        <div class="rec-output" id="rec-output" hidden>
+          <label for="rec-steps" class="rc-label">Steps (editable)</label>
+          <textarea id="rec-steps" class="rc-field" rows="10" spellcheck="false"></textarea>
+          <ul class="rec-warnings" id="rec-warnings"></ul>
+          <h3>Open PR</h3>
+          <label for="rec-project" class="rc-label">Project</label>
+          <select id="rec-project" class="rc-field"></select>
+          <label for="rec-branch" class="rc-label">Branch</label>
+          <select id="rec-branch" class="rc-field" disabled></select>
+          <label for="rec-case" class="rc-label">Case</label>
+          <select id="rec-case" class="rc-field" disabled></select>
+          <input type="text" id="rec-new-case" class="rc-field" maxlength="64" placeholder="New case name (letters, digits, - or _)" hidden aria-label="New case name">
+          <label for="rec-file" class="rc-label">File name</label>
+          <input type="text" id="rec-file" class="rc-field" maxlength="104" placeholder="login_recorded.txt">
+          <div class="rc-buttons">
+            <button type="button" class="btn-secondary" id="btn-rec-pr" disabled>Open PR</button>
+          </div>
+          <p class="rc-status" id="rec-pr-status" role="status" aria-live="polite"></p>
+        </div>
+      </div>
     </div>
 
     <div class="preview-panel" id="preview-panel" style="flex:1;min-height:360px;background:#000;border-radius:8px;border:1px solid var(--border);position:relative;display:flex;align-items:center;justify-content:center;overflow:hidden;">
@@ -171,6 +217,7 @@ document.addEventListener('DOMContentLoaded', () => {
     iosNote.hidden = !ios;
     textInput.disabled = sendBtn.disabled = shotBtn.disabled = !on;
     renderApps();
+    renderRecord();
   }
 
   function showMessage(text) {
@@ -345,6 +392,7 @@ document.addEventListener('DOMContentLoaded', () => {
         setStatus(label + ' failed: ' + (data.error || ('HTTP ' + res.status)), true);
         return false;
       }
+      if (data.recording) noteRecorded(data.recording);
       const skipped = data.value && typeof data.value === 'object' && data.value.skipped;
       setStatus(skipped ? label + ': skipped by the device (' + skipped + ')' : label + ' sent', !!skipped);
       return true;
@@ -564,6 +612,338 @@ document.addEventListener('DOMContentLoaded', () => {
     await installApp(entry);
   });
 
+  // ── Record test: server-side recording of this page's remote-control
+  // actions, converted into steps by the AI plugin after Stop ──
+  const recPlugin = document.getElementById('rec-plugin');
+  const recStart = document.getElementById('btn-rec-start');
+  const recStop = document.getElementById('btn-rec-stop');
+  const recCheck = document.getElementById('btn-rec-check');
+  const recCount = document.getElementById('rec-count');
+  const recStatus = document.getElementById('rec-status');
+  const recOutput = document.getElementById('rec-output');
+  const recSteps = document.getElementById('rec-steps');
+  const recWarnings = document.getElementById('rec-warnings');
+  const recProject = document.getElementById('rec-project');
+  const recBranch = document.getElementById('rec-branch');
+  const recCase = document.getElementById('rec-case');
+  const recNewCase = document.getElementById('rec-new-case');
+  const recFile = document.getElementById('rec-file');
+  const recPr = document.getElementById('btn-rec-pr');
+  const recPrStatus = document.getElementById('rec-pr-status');
+  const NEW_CASE = '\u0000new';
+  const CASE_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+  const FILE_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\.txt$/;
+  const PR_ERRORS = {
+    file_exists: 'a file with that name already exists',
+    case_exists: 'a case with that name already exists',
+    unknown_case: 'that case does not exist on the branch',
+    unknown_branch: 'that branch does not exist',
+  };
+  let recPlugins = [];       // GET /api/record/plugins entries
+  let recPluginsError = '';
+  let recording = null;      // {id, device, actions}
+  let recBusy = false;       // a start/check/stop request is in flight
+  let prBusy = false;
+  let recProjects = [];
+
+  function setRecStatus(text, isError) {
+    recStatus.textContent = text || '';
+    recStatus.classList.toggle('rc-error', !!isError);
+  }
+  function setPrStatus(text, isError) {
+    recPrStatus.textContent = text || '';
+    recPrStatus.classList.toggle('rc-error', !!isError);
+  }
+  async function jsonFetch(url, options) {
+    const res = await fetch(url, options);
+    const data = await res.json().catch(() => ({}));
+    return {res, data};
+  }
+  function postJson(url, body) {
+    return jsonFetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'},
+                           body: JSON.stringify(body || {})});
+  }
+  function errorText(res, data) {
+    return (data.error || ('HTTP ' + res.status)) + (data.code ? ' (' + data.code + ')' : '');
+  }
+  function plural(n) { return n + (n === 1 ? ' action' : ' actions'); }
+
+  function selectedPlugin() { return recPlugins.find(p => p.id === recPlugin.value) || null; }
+
+  // Why Start is disabled, or '' when it can be pressed.
+  function startBlocker() {
+    if (recording) return '';
+    if (recPluginsError) return recPluginsError;
+    const p = selectedPlugin();
+    if (!recPlugins.length) return 'No AI plugin is configured (Settings \u2192 Device Plugins).';
+    if (!p) return 'Choose an AI plugin.';
+    if (!p.ok) return p.error || 'This AI plugin cannot be used for recording.';
+    if (!current) return 'Choose a device first.';
+    return '';
+  }
+
+  function renderRecord() {
+    const live = !!recording;
+    const blocker = startBlocker();
+    recPlugin.disabled = live || recBusy || !recPlugins.length;
+    recStart.disabled = live || recBusy || !!blocker;
+    recStart.title = blocker;
+    recStop.disabled = !live || recBusy;
+    recCheck.disabled = !live || recBusy;
+    // The recording follows one device; switching would record nothing.
+    select.disabled = live || !devices.length;
+    recCount.classList.toggle('rec-live', live);
+    recCount.textContent = live ? '\u25cf Recording: ' + plural(recording.actions)
+      : (blocker && blocker !== 'Choose a device first.' ? blocker : '');
+    renderPrButton();
+  }
+
+  function noteRecorded(info) {
+    if (!recording || info.id !== recording.id) return;
+    if (typeof info.actions === 'number') recording.actions = info.actions;
+    if (info.error) setRecStatus('Not recorded: ' + info.error, true);
+    renderRecord();
+  }
+
+  async function loadRecordPlugins() {
+    try {
+      const {res, data} = await jsonFetch('/api/record/plugins');
+      if (!res.ok) throw new Error(errorText(res, data));
+      recPlugins = Array.isArray(data.plugins) ? data.plugins : [];
+      recPluginsError = recPlugins.length ? '' : (data.error || '');
+    } catch (e) {
+      recPlugins = [];
+      recPluginsError = 'Could not list AI plugins: ' + e.message;
+    }
+    const keep = recPlugin.value;
+    recPlugin.replaceChildren();
+    if (!recPlugins.length) recPlugin.appendChild(new Option('No AI plugin configured', ''));
+    for (const p of recPlugins) {
+      recPlugin.appendChild(new Option(p.label + (p.ok ? '' : ' (unavailable)'), p.id));
+    }
+    const usable = recPlugins.find(p => p.id === keep) || recPlugins.find(p => p.ok) || recPlugins[0];
+    if (usable) recPlugin.value = usable.id;
+    renderRecord();
+  }
+
+  recPlugin.addEventListener('change', () => { setRecStatus(''); renderRecord(); });
+
+  recStart.addEventListener('click', async () => {
+    if (recording || recBusy || startBlocker()) return;
+    const device = current;
+    recBusy = true;
+    renderRecord();
+    setRecStatus('Starting\u2026');
+    try {
+      const {res, data} = await postJson('/api/record/start', {device: device.id, plugin: recPlugin.value});
+      if (!res.ok || !data.recording) throw new Error(errorText(res, data));
+      recording = {id: data.recording, device: device.id, actions: 0};
+      setRecStatus('Recording ' + (device.friendly_name || device.id) +
+        ': use the remote control; press Stop when done.');
+    } catch (e) {
+      setRecStatus('Start failed: ' + e.message, true);
+    } finally {
+      recBusy = false;
+      renderRecord();
+    }
+  });
+
+  recCheck.addEventListener('click', async () => {
+    if (!recording || recBusy) return;
+    recBusy = true;
+    renderRecord();
+    setRecStatus('Adding a check of the current screen\u2026');
+    try {
+      const {res, data} = await postJson('/api/record/' + encodeURIComponent(recording.id) + '/check');
+      if (!res.ok) throw new Error(errorText(res, data));
+      recording.actions = data.actions;
+      setRecStatus('Check added.');
+    } catch (e) {
+      setRecStatus('Add check failed: ' + e.message, true);
+    } finally {
+      recBusy = false;
+      renderRecord();
+    }
+  });
+
+  recStop.addEventListener('click', async () => {
+    if (!recording || recBusy) return;
+    const rec = recording;
+    recBusy = true;
+    renderRecord();
+    setRecStatus('Converting ' + plural(rec.actions) + ' into steps (one AI call per tap, text and check; this can take a while)\u2026');
+    try {
+      const {res, data} = await postJson('/api/record/' + encodeURIComponent(rec.id) + '/stop');
+      if (!res.ok) throw new Error(errorText(res, data));
+      recording = null;
+      recSteps.value = data.steps || '';
+      recWarnings.replaceChildren(...(data.warnings || []).map(w => {
+        const li = document.createElement('li');
+        li.textContent = w;
+        return li;
+      }));
+      recOutput.hidden = false;
+      if (!recFile.value) recFile.value = 'recorded_' + timestamp().replace('-', '_') + '.txt';
+      setRecStatus('Done: review the steps, then open a PR.');
+      setPrStatus('');
+      loadRecordProjects();
+    } catch (e) {
+      // 404: the recording is gone (stopped elsewhere or idle 30 min).
+      if (/unknown_recording/.test(e.message)) recording = null;
+      setRecStatus('Stop failed: ' + e.message, true);
+    } finally {
+      recBusy = false;
+      renderRecord();
+    }
+  });
+
+  // ── Open PR: project → branch → case → file ──
+  function fillSelect(sel, items, placeholder) {
+    sel.replaceChildren(new Option(placeholder, ''));
+    for (const it of items) {
+      const opt = new Option(it.label, it.value);
+      if (it.disabled) opt.disabled = true;
+      if (it.title) opt.title = it.title;
+      sel.appendChild(opt);
+    }
+  }
+
+  async function loadRecordProjects() {
+    recProject.disabled = true;
+    fillSelect(recProject, [], 'Loading projects\u2026');
+    try {
+      const {res, data} = await jsonFetch('/api/record/projects');
+      if (!res.ok) throw new Error(errorText(res, data));
+      recProjects = data.projects || [];
+    } catch (e) {
+      recProjects = [];
+      setPrStatus('Could not list projects: ' + e.message, true);
+    }
+    fillSelect(recProject, recProjects.map(p => ({
+      value: p.repo, disabled: !p.write_tests, title: p.reason || '',
+      label: p.repo + (p.write_tests ? '' : ' \u2014 ' + (p.reason || "plugin can't open PRs"))})),
+      recProjects.length ? '-- choose a project --' : 'No Build & Test projects (Settings \u2192 Build & Test)');
+    const usable = recProjects.filter(p => p.write_tests);
+    if (usable.length === 1) recProject.value = usable[0].repo;
+    recProject.disabled = !recProjects.length;
+    onProjectChange();
+  }
+
+  async function onProjectChange() {
+    fillSelect(recBranch, [], '-- choose a branch --');
+    fillSelect(recCase, [], '-- choose a case --');
+    recBranch.disabled = recCase.disabled = true;
+    recNewCase.hidden = true;
+    const repo = recProject.value;
+    renderPrButton();
+    if (!repo) return;
+    fillSelect(recBranch, [], 'Loading branches\u2026');
+    try {
+      const {res, data} = await jsonFetch('/api/builds/branches?repo=' + encodeURIComponent(repo));
+      if (!res.ok) throw new Error(errorText(res, data));
+      if (recProject.value !== repo) return;
+      fillSelect(recBranch, (data.branches || []).map(b => ({value: b, label: b})), '-- choose a branch --');
+      if (data.preferred) recBranch.value = data.preferred;
+      recBranch.disabled = false;
+      onBranchChange();
+    } catch (e) {
+      fillSelect(recBranch, [], '-- choose a branch --');
+      setPrStatus('Could not list branches: ' + e.message, true);
+    }
+  }
+
+  async function onBranchChange() {
+    const repo = recProject.value, ref = recBranch.value;
+    fillSelect(recCase, [], '-- choose a case --');
+    recCase.disabled = true;
+    recNewCase.hidden = true;
+    renderPrButton();
+    if (!repo || !ref) return;
+    fillSelect(recCase, [], 'Loading cases\u2026');
+    try {
+      const {res, data} = await jsonFetch('/api/builds/cases?repo=' + encodeURIComponent(repo) +
+                                          '&ref=' + encodeURIComponent(ref));
+      if (!res.ok) throw new Error(errorText(res, data));
+      if (recProject.value !== repo || recBranch.value !== ref) return;
+      const items = (data.cases || []).map(c => ({
+        value: c, label: c + (CASE_RE.test(c) ? '' : ' (name not supported)'), disabled: !CASE_RE.test(c)}));
+      items.push({value: NEW_CASE, label: 'New case\u2026'});
+      fillSelect(recCase, items, '-- choose a case --');
+      recCase.disabled = false;
+    } catch (e) {
+      fillSelect(recCase, [{value: NEW_CASE, label: 'New case\u2026'}], '-- choose a case --');
+      recCase.disabled = false;
+      setPrStatus('Could not list cases: ' + e.message, true);
+    }
+    renderPrButton();
+  }
+
+  // The Open PR request, or a string saying what is missing.
+  function prRequest() {
+    const project = recProject.value, base = recBranch.value;
+    const isNew = recCase.value === NEW_CASE;
+    const kase = isNew ? recNewCase.value.trim() : recCase.value;
+    const file = recFile.value.trim();
+    if (!project) return 'Choose a project.';
+    if (!base) return 'Choose a branch.';
+    if (!kase) return isNew ? 'Name the new case.' : 'Choose a case.';
+    if (!CASE_RE.test(kase)) return 'Case names use letters, digits, - and _ (up to 64).';
+    if (!FILE_RE.test(file) || file.toLowerCase() === 'instruction.txt') {
+      return 'The file name must end in .txt, use letters, digits, ., - or _, and not be INSTRUCTION.txt.';
+    }
+    if (!recSteps.value.trim()) return 'The steps are empty.';
+    return {project, base, case: kase, new_case: isNew, file, content: recSteps.value};
+  }
+
+  function renderPrButton() {
+    const req = prRequest();
+    recPr.disabled = prBusy || typeof req === 'string';
+    recPr.title = typeof req === 'string' ? req : '';
+  }
+
+  recProject.addEventListener('change', () => { setPrStatus(''); onProjectChange(); });
+  recBranch.addEventListener('change', () => { setPrStatus(''); onBranchChange(); });
+  recCase.addEventListener('change', () => {
+    recNewCase.hidden = recCase.value !== NEW_CASE;
+    if (!recNewCase.hidden) recNewCase.focus();
+    renderPrButton();
+  });
+  for (const el of [recNewCase, recFile, recSteps]) {
+    el.addEventListener('input', renderPrButton);
+    el.addEventListener('change', renderPrButton);
+  }
+
+  recPr.addEventListener('click', async () => {
+    const req = prRequest();
+    if (typeof req === 'string') { setPrStatus(req, true); return; }
+    prBusy = true;
+    renderPrButton();
+    setPrStatus('Opening a PR on ' + req.project + '\u2026');
+    try {
+      const {res, data} = await postJson('/api/record/pr', req);
+      if (!res.ok || !/^https?:\/\//.test(data.pr_url || '')) {
+        const friendly = data.code && PR_ERRORS[data.code];
+        throw new Error((data.code ? data.code + ': ' : '') + (friendly || data.error || ('HTTP ' + res.status)));
+      }
+      recPrStatus.classList.remove('rc-error');
+      recPrStatus.replaceChildren('PR opened: ');
+      const a = document.createElement('a');
+      a.href = data.pr_url;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.textContent = data.pr_url;
+      recPrStatus.appendChild(a);
+      if (data.branch) recPrStatus.appendChild(document.createTextNode(' (branch ' + data.branch + ')'));
+    } catch (e) {
+      setPrStatus('Open PR failed \u2014 ' + e.message, true);
+    } finally {
+      prBusy = false;
+      renderPrButton();
+    }
+  });
+
+  loadRecordPlugins();
+
   function renderDevices(update) {
     const selected = select.value;
     devices = update.devices;
@@ -571,7 +951,7 @@ document.addEventListener('DOMContentLoaded', () => {
     for (const d of devices) {
       select.appendChild(new Option(d.friendly_name + ' (' + d.platform + ')', d.id));
     }
-    select.disabled = !devices.length;
+    select.disabled = !devices.length || !!recording;  // a recording keeps its device
     if (devices.some(d => d.id === selected)) {
       select.value = selected;  // left alone, so the running stream isn't restarted
       current = devices.find(d => d.id === selected);
