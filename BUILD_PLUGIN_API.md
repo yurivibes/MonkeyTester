@@ -33,7 +33,8 @@ Same as [PLUGIN_API.md](PLUGIN_API.md):
   `bad_request`, `unauthorized`, `not_configured` (no code host token saved, 409),
   `not_found`, `forge_unreachable` (the code host can't be reached, 502), `forge_refused`
   (the code host answered with an error; `forge_status` carries its HTTP status),
-  `internal`.
+  `internal`; `POST /repos/<o>/<r>/tests` adds `unknown_branch`, `unknown_case`,
+  `case_exists`, `file_exists` and `forbidden`.
 - A build that fails is not an HTTP error: `GET /builds/<ref>` is `200` with a failed
   conclusion.
 - Repos are `owner/repo`. Branch names follow git's ref rules. Platforms are `android`
@@ -77,7 +78,8 @@ Same as [PLUGIN_API.md](PLUGIN_API.md):
 - `platforms`: what this host can build (detected at start: Xcode → `ios`, an Android SDK
   → `android`). Build & Test offers only these.
 - `recipes`: the file in the app repo that builds each platform.
-- `capabilities`: optional parts of this contract the plugin supports (`logs`, `cancel`).
+- `capabilities`: optional parts of this contract the plugin supports (`logs`, `cancel`,
+  `write_tests`).
 - `docs` (optional): path of the plugin's documentation page, `"/docs"`; present only when
   the page can be served (see `GET /docs` below).
 
@@ -103,7 +105,9 @@ saved one, `token: null` removes it. Changing `forge_kind` or `forge_url` needs 
 again. `viewer_url` must answer `GET /health` as a MonkeyTester viewer. Reply
 `{ok, config}`; a rejected token is `400` with `code: "forge_refused"` and nothing is
 stored. The token is plaintext at rest in the plugin's config file (mode 0600) and never
-returned. A read-only token is enough (it reads the repo and fetches it with git).
+returned. A read-only token is enough (it reads the repo and fetches it with git), unless
+the plugin offers `write_tests`: opening a PR with a recorded test needs a token that can
+push a branch and open pull requests (without it that route answers `403 forbidden`).
 
 ### `GET /repos/<owner>/<repo>?branch=<b>`
 
@@ -192,6 +196,46 @@ script output and the upload. Header `X-Log-Size` is the log's total size and
 
 Stops a queued or running build (the running script's process group is terminated).
 `200` → the build's `GET /builds/<ref>` body. A finished build is left as it is.
+
+### `POST /repos/<owner>/<repo>/tests` (capability `write_tests`)
+
+Opens a pull request that adds one test file, written by the viewer's **Record test**
+section on the Devices page (Open PR). Optional: the viewer offers only the projects
+whose plugin lists `write_tests` in `/health` `capabilities` (others are shown disabled
+with "plugin can't open PRs"). Same auth as every route but `/health` (pairing token,
+`401 unauthorized` without it). Adding it did not change `contract_version` (still 1).
+
+```json
+{"base": "master",
+ "case": "onboarding",
+ "new_case": false,
+ "file": "login_recorded.txt",
+ "content": "AI: CLICK Login button\nWAIT: 2.5\nAI: INPUT Email field \"a@b.c\"\n",
+ "instruction": "MODE: everytime\n",
+ "title": "Add recorded test onboarding/login_recorded.txt",
+ "body": "Recorded on the MonkeyTester Devices page (device <name>, AI plugin <NAME>)."}
+```
+
+The plugin validates everything itself (it never trusts the viewer):
+
+- `case` matches `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`; `file` matches
+  `^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\.txt$` and is not `INSTRUCTION.txt`. The file is
+  written at `mt-tests/<case>/<file>`.
+- `new_case: false` → `mt-tests/<case>/INSTRUCTION.txt` must exist on `base`, else `404`
+  `unknown_case`. `new_case: true` → the folder must not exist, else `409` `case_exists`;
+  `instruction` (required, non-empty; the viewer sends `MODE: everytime\n`) is written as
+  `mt-tests/<case>/INSTRUCTION.txt` in the same commit.
+- The file already on `base` → `409` `file_exists` (never overwritten). `content` is
+  non-empty UTF-8, at most 256 KiB.
+- Unknown `base` → `404` `unknown_branch`. A forge token that can't write → `403`
+  `forbidden` with the forge's message.
+- The plugin creates branch `mt-record/<case>-<file stem>-<yyyymmddHHMMSS>` from `base`,
+  makes ONE commit with the file(s) (message = `title`) and opens a PR into `base` with
+  `title` / `body` → `200`
+  `{"ok": true, "branch": "...", "pr_url": "https://github.com/o/r/pull/12", "pr_number": 12}`.
+- Errors use the usual `{"error": ..., "code": ...}` shape. The viewer shows the code and
+  message as they are; it relays `400`/`403`/`404`/`409`/`413` with their status and
+  everything else (including a rejected pairing token) as `502`.
 
 ### `GET /template?platform=<android|ios>`
 

@@ -648,6 +648,113 @@ def list_cases(repo, ref):
             "forge_label": forge_label(health)}
 
 
+# ─── Devices page → Record test → Open PR (capability write_tests) ───
+
+WRITE_TESTS = "write_tests"
+TEST_CASE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+TEST_FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\.txt$")
+MAX_TEST_CONTENT = 256 * 1024
+NEW_CASE_INSTRUCTION = "MODE: everytime\n"
+# Plugin statuses the viewer keeps when relaying POST /tests (its error
+# codes are shown verbatim on the page); everything else, including a
+# rejected pairing token (401, which the page would read as "signed out"), is 502.
+WRITE_TESTS_KEPT = (400, 403, 404, 409, 413)
+
+
+def record_projects():
+    """The Build & Test projects for the Record test → Open PR picker:
+    [{repo, plugin, branch, write_tests, reason}]; write_tests is false (with
+    the reason) when the project's build plugin doesn't advertise the
+    capability or doesn't answer."""
+    cfg = load_config()
+    names = sorted({p["plugin"] for p in cfg["projects"] if p["plugin"] in cfg["plugins"]})
+    healths = dict(zip(names, _parallel(
+        lambda n: bpc.health_entry(plugin_client(cfg, n, timeout=HEALTH_TIMEOUT),
+                                   timeout=HEALTH_TIMEOUT), names)))
+    out = []
+    for p in cfg["projects"]:
+        health = healths.get(p["plugin"])
+        if health is None:
+            ok, reason = False, f"build plugin {p['plugin'] or '(none)'} is not registered"
+        elif health.get("error") and not health.get("capabilities"):
+            ok, reason = False, f"build plugin {p['plugin']}: {health['error']}"
+        elif WRITE_TESTS not in health.get("capabilities", []):
+            ok, reason = False, "plugin can't open PRs"
+        else:
+            ok, reason = True, ""
+        out.append({"repo": p["repo"], "plugin": p["plugin"], "branch": p.get("branch") or "",
+                    "write_tests": ok, "reason": reason})
+    return {"projects": out}
+
+
+def write_tests_request(data, device_name="", ai_plugin=""):
+    """The plugin's POST /repos/<o>/<r>/tests body from the page's
+    {project, base, case, new_case, file, content}, checked with the same
+    rules the plugin applies (it re-checks; this only fails fast). Returns
+    (repo, body). Raises BuildError(400)."""
+    if not isinstance(data, dict):
+        raise BuildError("send a JSON object", 400, "bad_request")
+    repo = data.get("project")
+    base = data.get("base")
+    case = data.get("case")
+    new_case = data.get("new_case", False)
+    name = data.get("file")
+    content = data.get("content")
+    if not isinstance(repo, str) or not REPO_RE.match(repo):
+        raise BuildError("pick a project", 400, "bad_request")
+    if not isinstance(base, str) or not BRANCH_RE.match(base):
+        raise BuildError("pick a branch", 400, "bad_request")
+    if not isinstance(case, str) or not TEST_CASE_RE.match(case):
+        raise BuildError("the case name must be letters, digits, - or _ (up to 64, starting with a "
+                         "letter or digit)", 400, "bad_request")
+    if not isinstance(new_case, bool):
+        raise BuildError("new_case must be true or false", 400, "bad_request")
+    if not isinstance(name, str) or not TEST_FILE_RE.match(name) or name.lower() == "instruction.txt":
+        raise BuildError("the file name must end in .txt, use letters, digits, ., - or _ and not be "
+                         "INSTRUCTION.txt", 400, "bad_request")
+    if not isinstance(content, str) or not content.strip():
+        raise BuildError("the steps are empty", 400, "bad_request")
+    if not content.endswith("\n"):
+        content += "\n"
+    if len(content.encode("utf-8", "surrogatepass")) > MAX_TEST_CONTENT:
+        raise BuildError("the steps are larger than 256 KiB", 400, "bad_request")
+    try:
+        content.encode("utf-8")
+    except UnicodeEncodeError:
+        raise BuildError("the steps are not valid UTF-8 text", 400, "bad_request") from None
+    body = {"base": base, "case": case, "new_case": new_case, "file": name, "content": content,
+            "title": f"Add recorded test {case}/{name}",
+            "body": (f"Recorded on the MonkeyTester Devices page (device {device_name or 'unknown'}, "
+                     f"AI plugin {ai_plugin or 'unknown'}).")}
+    if new_case:
+        body["instruction"] = NEW_CASE_INSTRUCTION
+    return repo, body
+
+
+def write_tests(data, device_name="", ai_plugin=""):
+    """Record test → Open PR: forward to the project's build plugin
+    POST /repos/<o>/<r>/tests → {ok, branch, pr_url, pr_number}. The
+    plugin's error code and message come back unchanged (BuildError with
+    its status for WRITE_TESTS_KEPT, else 502)."""
+    repo, body = write_tests_request(data, device_name, ai_plugin)
+    cfg = load_config()
+    p = project(cfg, repo)
+    client = plugin_client(cfg, p["plugin"], timeout=60)
+    health = bpc.health_entry(client, timeout=HEALTH_TIMEOUT)
+    if WRITE_TESTS not in health.get("capabilities", []):
+        raise BuildError(f"build plugin {p['plugin']} can't open PRs (no {WRITE_TESTS} capability)"
+                         + (f": {health['error']}" if health.get("error") else ""),
+                         400, "no_write_tests")
+    try:
+        return client.write_tests(repo, body)
+    except bpc.BuildPluginError as e:
+        status = e.status if e.status in WRITE_TESTS_KEPT else 502
+        extra = {"plugin": e.plugin, "plugin_status": e.status}
+        if e.forge_status is not None:
+            extra["forge_status"] = e.forge_status
+        raise BuildError(e.message, status, e.code, extra) from None
+
+
 # ─── Build records ───
 # One JSON file per build under <runs dir>/.builds/. The viewer's Run/ is
 # already gitignored and is what pr-test.sh copies per instance.

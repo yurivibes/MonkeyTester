@@ -9,6 +9,7 @@ refused like a code host would (400 forge_refused). Not a test module itself
 own for a scratch viewer: `python3 tests/fake_build_plugin.py <port>`.
 """
 import json
+import re
 import sys
 import threading
 import urllib.parse
@@ -34,7 +35,16 @@ def default_repos():
         # case -> raw DEVICE values, sent as `devices`; None = an older
         # plugin that doesn't report them.
         "devices": None,
+        # branch -> files under mt-tests/ (POST /tests checks and adds to it);
+        # branches not listed have none.
+        "files": {"master": {"mt-tests/eula/INSTRUCTION.txt", "mt-tests/eula/smoke.txt",
+                             "mt-tests/ios-eula/INSTRUCTION.txt"}},
     }}
+
+
+# POST /repos/<o>/<r>/tests (capability write_tests) name rules, as in the spec.
+TEST_CASE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+TEST_FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\.txt$")
 
 
 class FakeBuildPlugin(BaseHTTPRequestHandler):
@@ -54,6 +64,8 @@ class FakeBuildPlugin(BaseHTTPRequestHandler):
     start_status = None     # (status, code, message) to refuse POST /builds
     next_build = None       # GET /builds body for the next started build
     config_status = None    # (status, code, message) to refuse POST /config
+    written = []            # POST /repos/<o>/<r>/tests accepted: {repo, branch, base, files, title, body}
+    tests_status = None     # (status, code, message) to refuse POST /tests (e.g. 403 forbidden)
 
     @classmethod
     def reset(cls):
@@ -70,6 +82,8 @@ class FakeBuildPlugin(BaseHTTPRequestHandler):
         cls.start_status = None
         cls.next_build = None
         cls.config_status = None
+        cls.written = []
+        cls.tests_status = None
 
     @classmethod
     def recipes_on(cls, info, branch):
@@ -248,6 +262,9 @@ class FakeBuildPlugin(BaseHTTPRequestHandler):
                         job.update(status="completed", conclusion="cancelled")
                 cls.logs[ref] = cls.logs.get(ref, b"") + b"--- cancelled\n"
             return self.reply(200, build)
+        parts = parsed.path.strip("/").split("/")
+        if len(parts) == 4 and parts[0] == "repos" and parts[3] == "tests":
+            return self.write_tests(parts, body)
         if parsed.path == "/builds":
             cls.started.append(body)
             if not cls.forge.get("token") or not cls.forge.get("viewer_url"):
@@ -270,6 +287,54 @@ class FakeBuildPlugin(BaseHTTPRequestHandler):
             cls.logs[ref] = f"--- fetch {body['repo']} {body['branch']}\n".encode()
             return self.reply(201, {"build_ref": ref, "url": ""})
         return self.error(404, "not_found", "no route")
+
+
+    def write_tests(self, parts, body):
+        """POST /repos/<o>/<r>/tests, with the spec's checks in its order."""
+        cls = FakeBuildPlugin
+        if "write_tests" not in cls.capabilities:
+            return self.error(404, "not_found", "no route")
+        repo, info = self.repo_of(parts)
+        if info is None:
+            return self.error(404, "not_found", f"{repo} not found")
+        base, case, name = body.get("base"), body.get("case"), body.get("file")
+        new_case, content = body.get("new_case"), body.get("content")
+        if not isinstance(case, str) or not TEST_CASE_RE.match(case):
+            return self.error(400, "bad_request", "invalid case name")
+        if not isinstance(name, str) or not TEST_FILE_RE.match(name) or name == "INSTRUCTION.txt":
+            return self.error(400, "bad_request", "invalid file name")
+        if not isinstance(new_case, bool):
+            return self.error(400, "bad_request", "new_case must be a boolean")
+        if not isinstance(content, str) or not content or len(content.encode()) > 256 * 1024:
+            return self.error(400, "bad_request", "content must be non-empty, at most 256 KiB")
+        if not isinstance(body.get("title"), str) or not body["title"]:
+            return self.error(400, "bad_request", "title is required")
+        if base not in info["branches"]:
+            return self.error(404, "unknown_branch", f"branch {base} not found")
+        files = info.setdefault("files", {}).setdefault(base, set())
+        folder = f"mt-tests/{case}/"
+        if new_case:
+            if any(f.startswith(folder) for f in files):
+                return self.error(409, "case_exists", f"{folder} already exists on {base}")
+            if not isinstance(body.get("instruction"), str) or not body["instruction"].strip():
+                return self.error(400, "bad_request", "instruction is required for a new case")
+        elif folder + "INSTRUCTION.txt" not in files:
+            return self.error(404, "unknown_case", f"{folder}INSTRUCTION.txt not found on {base}")
+        if folder + name in files:
+            return self.error(409, "file_exists", f"{folder}{name} already exists on {base}")
+        if cls.tests_status:
+            status, code, message = cls.tests_status
+            return self.error(status, code, message)
+        written = {folder + name: content}
+        if new_case:
+            written[folder + "INSTRUCTION.txt"] = body["instruction"]
+        number = len(cls.written) + 12
+        branch = f"mt-record/{case}-{name[:-4]}-20261202120000"
+        cls.written.append({"repo": repo, "branch": branch, "base": base, "files": written,
+                            "title": body["title"], "body": body.get("body")})
+        return self.reply(200, {"ok": True, "branch": branch,
+                                "pr_url": f"https://github.com/{repo}/pull/{number}",
+                                "pr_number": number})
 
 
 FakeBuildPlugin.reset()
