@@ -1206,7 +1206,8 @@ def run_instructions(test_path):
     print(f"\n  [{_ts()}] FOUND INSTRUCTIONS ({mode}): {instruction_path}")
 
     # Parse steps from content (skip MODE header)
-    steps = parse_steps(steps_content.strip().split('\n'))
+    steps = parse_steps(steps_content.strip().split('\n'),
+                        android_only=case_is_android_only(instruction_device_lines(test_dir)))
 
     print(f"  [{_ts()}] Executing {len(steps)} setup step(s) for {mode} mode...")
     pending_file = PROJECT_ROOT / "pending_tests.json"
@@ -1367,10 +1368,33 @@ def _removed_wait_step_error(args, line_num):
 SYSTEM_ACTIONS = ("HOME", "BACK", "RECENTS", "WAIT")
 # Android key codes the SYSTEM: key actions press through controller.keyevent.
 SYSTEM_KEYCODES = {"HOME": 3, "BACK": 4, "RECENTS": 187}
-# Android-only SYSTEM actions: skipped on iOS like an `IF ANDROID:` step. The
-# iPhone has no back button, and WDA cannot double-press Home fast enough to
-# open the App Switcher (each press blocks ~0.5 s), so RECENTS is Android-only.
+# Android-only SYSTEM actions. The iPhone has no back button, and WDA cannot
+# double-press Home fast enough to open the App Switcher (each press blocks
+# ~0.5 s). A test must say so: the step goes under `IF ANDROID:` (prefix or
+# block) unless every DEVICE line of the case is android; otherwise it is a
+# parse error (see _android_only_system_error).
 SYSTEM_ANDROID_ONLY = ("BACK", "RECENTS")
+
+
+def case_is_android_only(device_values):
+    """True when a case's DEVICE values parse and every one is android."""
+    reqs, error = device_requirements.parse_device_lines(device_values)
+    return bool(reqs) and not error and all(r["platform"] == "android" for r in reqs)
+
+
+def _android_only_system_error(step, android_only):
+    """The parse error for a `SYSTEM: BACK|RECENTS` step that could run on iOS,
+    else None. Under `IF ANDROID:` it is fine; in a case whose DEVICE lines are
+    all android it needs no IF; under `IF IOS:` or unguarded it is an error."""
+    action = step.get('system')
+    if step.get('command') != "SYSTEM" or action not in SYSTEM_ANDROID_ONLY:
+        return None
+    platform = step.get('platform')
+    if platform == "android" or (platform is None and android_only):
+        return None
+    where = "it can't run under IF IOS:" if platform == "ios" else (
+        "put it under IF ANDROID: (or make every DEVICE line in INSTRUCTION.txt android)")
+    return f"SYSTEM: {action} at line {step['line']} is Android only; {where}"
 
 
 def _parse_system_step(step, args, line_num):
@@ -1410,7 +1434,7 @@ def _parse_system_step(step, args, line_num):
     step['system'] = action
 
 
-def parse_steps(lines, test_dir=None):
+def parse_steps(lines, test_dir=None, android_only=None):
     """Turn test-file lines into steps: {line, command, args, raw}.
 
     A step whose command is not a built-in but `<NAME>:` (uppercase plugin
@@ -1430,7 +1454,10 @@ def parse_steps(lines, test_dir=None):
 
     `SYSTEM: HOME|BACK|RECENTS|WAIT <seconds>` is the built-in system step
     (see _parse_system_step / _run_system_step); a bad action or argument is
-    a parse error.
+    a parse error. BACK and RECENTS are Android only: they must sit under
+    `IF ANDROID:` unless `android_only` (every DEVICE line of the case is
+    android; when None it is read from test_dir's INSTRUCTION.txt), else they
+    are a parse error (_android_only_system_error).
 
     Blank and `#` lines are skipped. A plugin step whose next non-blank line is
     indented deeper than the step carries an inline block: the lines up to a
@@ -1461,6 +1488,8 @@ def parse_steps(lines, test_dir=None):
     text is left verbatim. Nothing else about block lines is interpreted —
     the plugin expands `@file:`; the firmware never sees it."""
     lines = [line.rstrip('\r\n') for line in lines]
+    if android_only is None:
+        android_only = bool(test_dir) and case_is_android_only(instruction_device_lines(test_dir))
     steps = []
     block_platform = None  # platform of the open IF block, if any
     block_line = None
@@ -1528,6 +1557,11 @@ def parse_steps(lines, test_dir=None):
                              f"IF {block_platform.upper()}: block opened at line {block_line}")
         elif platform or block_platform:
             step['platform'] = platform or block_platform
+        if not step.get('error'):
+            system_error = _android_only_system_error(step, android_only)
+            if system_error:
+                step['error'] = system_error
+                step.pop('platform', None)  # fails on every device, like other parse errors
         if plugin and test_dir and "@file:" in args:
             resolved_args, file_ref_error = _resolve_script_file_refs(args, test_dir, line_num)
             if file_ref_error:
@@ -1570,12 +1604,8 @@ def parse_steps(lines, test_dir=None):
 
 def step_skipped_on_platform(step):
     """The skip reason when `step` is for another platform (`IF IOS:` /
-    `IF ANDROID:` prefix), else None. `SYSTEM: BACK` and `SYSTEM: RECENTS` are
-    Android-only (SYSTEM_ANDROID_ONLY), so on iOS they are skipped the same way."""
+    `IF ANDROID:` prefix), else None."""
     platform = step.get('platform')
-    if (not platform and step.get('command') == "SYSTEM" and step.get('system') in SYSTEM_ANDROID_ONLY
-            and not step.get('error')):
-        platform = "android"
     if not platform or platform == _device_platform():
         return None
     return f"Only runs on {'iOS' if platform == 'ios' else 'Android'}"
@@ -2029,19 +2059,16 @@ def _record_result_detail(result):
 def _run_system_step(step):
     """Run a parsed `SYSTEM:` step (see _parse_system_step). HOME/BACK/RECENTS
     press Android key codes 3/4/187 through controller.press_key (the
-    controller maps HOME to the Home button on iOS). BACK and RECENTS on iOS
-    are skipped by step_skipped_on_platform; if one reaches here anyway it is
-    reported as skipped, not failed. A controller that answers a press with
-    {skipped} fails the step. WAIT sleeps step['seconds']."""
+    controller maps HOME to the Home button on iOS). BACK and RECENTS only
+    parse under IF ANDROID: or in an android-only case, so they never reach an
+    iPhone; a controller that answers a press with {skipped} fails the step.
+    WAIT sleeps step['seconds']."""
     action = step.get('system')
     print(f"  [{_ts()}] -> SYSTEM {step['args']}")
     if action == "WAIT":
         seconds = step['seconds']
         time.sleep(seconds)
         print(f"  [{_ts()}] -> SYSTEM WAIT complete ({seconds:g}s)")
-        return True
-    if action in SYSTEM_ANDROID_ONLY and _device_platform() == "ios":
-        print(f"  [{_ts()}] -> SKIPPED: Only runs on Android")
         return True
     ok, skipped = controller.press_key(SYSTEM_KEYCODES[action])
     if not ok:

@@ -110,7 +110,7 @@ class StepBuildingTests(unittest.TestCase):
         actions = [act("keyevent", 0, 0.1, frame=None, code=4), act("keyevent", 0.2, 0.3, frame=None, code=3),
                    act("keyevent", 0.4, 0.5, frame=None, code=187)]
         steps, warnings = recorder.build_steps(actions, "AI", SPEC_COMMANDS, self.describe)
-        self.assertEqual(steps, "SYSTEM: BACK\nSYSTEM: HOME\nSYSTEM: RECENTS\n")
+        self.assertEqual(steps, "IF ANDROID: SYSTEM: BACK\nSYSTEM: HOME\nIF ANDROID: SYSTEM: RECENTS\n")
         self.assertEqual(warnings, [])
         self.assertEqual(self.asked, [])  # no AI call
         parsed = core.parse_steps(steps.splitlines())
@@ -331,7 +331,7 @@ class RecordRouteTests(RecordRouteCase):
         status, _, out = self.post(f"/api/record/{rid}/stop")
         self.assertEqual(status, 200, out)
         self.assertEqual(out["steps"], 'MYAI: CLICK Login button\nMYAI: INPUT Email field "a@b.c"\n'
-                                       "SYSTEM: WAIT 3\nSWIPE: up\nSYSTEM: BACK\n"
+                                       "SYSTEM: WAIT 3\nSWIPE: up\nIF ANDROID: SYSTEM: BACK\n"
                                        "MYAI: VERIFY Login screen with an Email field\n")
         self.assertEqual(out["warnings"], [])
         self.assertEqual(len(FakeAiPlugin.chats), 3)  # tap, text, check

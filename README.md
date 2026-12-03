@@ -520,9 +520,11 @@ Setup:
   then `END IF` (or `END IF IOS`). Blocks don't nest, and a missing or
   mismatched `END IF` fails the test.
 - System steps are built in: `SYSTEM: HOME` (leave the app), `SYSTEM: BACK`
-  (Android back button; skipped on iOS like an `IF ANDROID:` step),
-  `SYSTEM: RECENTS` (app switcher; Android only, skipped on iOS the same
-  way) and `SYSTEM: WAIT <seconds>` (`SYSTEM: WAIT 2.5`).
+  (Android back button), `SYSTEM: RECENTS` (app switcher) and
+  `SYSTEM: WAIT <seconds>` (`SYSTEM: WAIT 2.5`). BACK and RECENTS are Android
+  only: write them under `IF ANDROID:` (`IF ANDROID: SYSTEM: BACK` or an
+  `IF ANDROID:` block). In a case whose DEVICE lines are all android the
+  `IF` isn't needed. Anywhere else they are a parse error, so the test fails.
   The old bare `WAIT: <n>` step is a parse error naming the replacement.
 - Screen recordings are made on the controller and downloaded to the run's
   outputs dir when recording stops.
