@@ -83,7 +83,7 @@ class ParserTests(unittest.TestCase):
     def test_instruction_header_collects_device_lines_in_order(self):
         opts, body = core.parse_instruction_options(
             "# setup\nMODE: once\nDEVICE: ios, physical\ndevice: Android, virtual = MT_Pixel\n"
-            "WAIT: 1\nDEVICE: ios, virtual\n")
+            "SYSTEM: WAIT 1\nDEVICE: ios, virtual\n")
         self.assertEqual(opts["device"], ["ios, physical", "Android, virtual = MT_Pixel"])
         self.assertNotIn("DEVICE: ios, physical", body)
         self.assertIn("DEVICE: ios, virtual", body)  # after the header: not a header key
@@ -149,7 +149,7 @@ def make_case(root, name, header, tests=("01_a.txt",)):
     d.mkdir(parents=True)
     (d / "INSTRUCTION.txt").write_text(header + "MODE: once\n")
     for t in tests:
-        (d / t).write_text("WAIT: 0\n")
+        (d / t).write_text("SYSTEM: WAIT 0\n")
 
 
 class SchedulingCase(unittest.TestCase):
@@ -428,7 +428,7 @@ class HandoffTests(ServerCase):
     """The upload of a build started from the form passes the build's ticked
     devices to the runner as --device, next to --wait-for-platform."""
     TESTS = [("tests", "c/INSTRUCTION.txt", b"DEVICE: android, physical\nMODE: once\n"),
-             ("tests", "c/t.txt", b"WAIT: 0\n")]
+             ("tests", "c/t.txt", b"SYSTEM: WAIT 0\n")]
 
     def setUp(self):
         super().setUp()

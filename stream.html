@@ -92,6 +92,7 @@ textarea.rc-field { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 
           <button type="button" class="btn-secondary" id="btn-home" data-code="3" disabled>Home</button>
           <button type="button" class="btn-secondary" id="btn-back" data-code="4" disabled aria-describedby="rc-ios-note">Back</button>
           <button type="button" class="btn-secondary" id="btn-recents" data-code="187" disabled aria-describedby="rc-ios-note">Recents</button>
+          <button type="button" class="btn-secondary" id="btn-swipe-back" disabled title="Swipe in from the left edge (the back gesture)">Swipe back</button>
         </div>
         <p class="rc-hint" id="rc-ios-note" hidden>Back and Recents are Android only; iPhones have no such buttons.</p>
       </div>
@@ -123,7 +124,7 @@ textarea.rc-field { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 
 
       <div class="rc-section" role="group" aria-labelledby="rec-title">
         <h3 id="rec-title">Record test</h3>
-        <p class="rc-hint">Records what you do with the remote control above (taps, swipes, long-presses, text, keys). After Stop, the AI plugin turns it into test steps in one batch; pauses longer than 2 s become WAIT steps.</p>
+        <p class="rc-hint">Records what you do with the remote control above (taps, swipes, long-presses, text, keys). After Stop, the AI plugin turns it into test steps in one batch; pauses longer than 2 s become SYSTEM: WAIT steps; Home, Back, Recents and Swipe back become SYSTEM: steps (Back and Recents under IF ANDROID:).</p>
         <label for="rec-plugin" class="rc-label">AI plugin</label>
         <select id="rec-plugin" class="rc-field" disabled><option value="">Loading…</option></select>
         <div class="rc-buttons">
@@ -175,6 +176,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const statusLine = document.getElementById('rc-status');
   const iosNote = document.getElementById('rc-ios-note');
   const keyButtons = [...document.querySelectorAll('[data-code]')];
+  const swipeBackBtn = document.getElementById('btn-swipe-back');
   const textForm = document.getElementById('text-form');
   const textInput = document.getElementById('text-input');
   const sendBtn = document.getElementById('btn-send');
@@ -215,6 +217,7 @@ document.addEventListener('DOMContentLoaded', () => {
       else b.removeAttribute('title');
     }
     iosNote.hidden = !ios;
+    swipeBackBtn.disabled = !on;
     textInput.disabled = sendBtn.disabled = shotBtn.disabled = !on;
     renderApps();
     renderRecord();
@@ -469,6 +472,8 @@ document.addEventListener('DOMContentLoaded', () => {
   for (const b of keyButtons) {
     b.addEventListener('click', () => sendAction({action: 'keyevent', code: Number(b.dataset.code)}, b.textContent));
   }
+
+  swipeBackBtn.addEventListener('click', () => sendAction({action: 'swipe-back'}, 'Swipe back'));
 
   textForm.addEventListener('submit', async e => {
     e.preventDefault();

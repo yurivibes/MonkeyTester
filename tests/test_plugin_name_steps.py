@@ -60,9 +60,9 @@ class ParseTests(unittest.TestCase):
         self.assertNotIn("plugin", steps[1])
 
     def test_old_plugin_step_is_an_error_naming_the_replacement(self):
-        steps = core.parse_steps(["WAIT: 1", "PLUGIN: esp32-server expect", "  GET / -> 200",
-                                  "END", "WAIT: 2"])
-        self.assertEqual([s["command"] for s in steps], ["WAIT", "PLUGIN", "WAIT"])
+        steps = core.parse_steps(["SYSTEM: WAIT 1", "PLUGIN: esp32-server expect", "  GET / -> 200",
+                                  "END", "SYSTEM: WAIT 2"])
+        self.assertEqual([s["command"] for s in steps], ["SYSTEM", "PLUGIN", "SYSTEM"])
         self.assertEqual(steps[1]["error"],
                          'PLUGIN: steps were removed; write "ESP32-SERVER: expect" (line 2)')
 
@@ -202,7 +202,7 @@ class NameRuleTests(unittest.TestCase):
         src = (SCRIPTS / "test_runner_core.py").read_text()
         body = src[src.index("def execute_step("):src.index("\ndef run_single_test(")]
         dispatched = set(re.findall(r'cmd == "([A-Z_]+)"', body))
-        self.assertTrue({"VERIFY", "CLICK", "INPUT", "WAIT", "LAUNCH"} <= dispatched)
+        self.assertTrue({"VERIFY", "CLICK", "INPUT", "SYSTEM", "LAUNCH"} <= dispatched)
         self.assertLessEqual(dispatched, pc.RESERVED_STEP_NAMES)
         self.assertLessEqual(set(pc.AI_VISION_VERBS), pc.RESERVED_STEP_NAMES)
         self.assertLessEqual({"PLUGIN", "IF", "END", "MODE", "CLEAR_DATA", "REINSTALL_APP"},

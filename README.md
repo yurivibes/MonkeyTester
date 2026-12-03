@@ -204,10 +204,11 @@ To run the tests, see [Install → Verify](#verify).
 - **Devices page (`/stream.html`, "Devices" in the sidebar):** pick a device to watch and
   drive it from the browser. Click or tap = tap, drag = swipe (duration follows the drag,
   100–2000 ms), hold still for 0.5 s = long-press (duration ≈ hold time). Home/Back/Recents
-  buttons (Back and Recents are Android only), a text box that types into the focused field,
+  buttons (Back and Recents are Android only), a Swipe back button (the edge swipe of
+  `SYSTEM: SWIPE_BACK`, both platforms), a text box that types into the focused field,
   and a Screenshot button that downloads `<device>-<timestamp>.png`. Every input goes through
-  `POST /api/device-action/<id>`, which only forwards tap, swipe, long-press, text and
-  keyevent 3/4/187 to the controller. The page shows the controller's MJPEG stream (iOS too,
+  `POST /api/device-action/<id>`, which only forwards tap, swipe, long-press, text,
+  keyevent 3/4/187 and swipe-back (sent as the edge swipe) to the controller. The page shows the controller's MJPEG stream (iOS too,
   once the controller streams it) and falls back to polling screenshots when there is none.
 - **Apps (Devices page):** **Upload app** sends an `.apk` (Android) or `.ipa` (iOS) to the
   viewer, which installs it on the selected device through the controller and launches it.
@@ -247,7 +248,7 @@ them from a test with a step whose command is the plugin's name:
 `<PLUGIN-NAME>: <action> [key=value …] [device=<id>] [timeout=<s>]`, e.g.
 `ESP32-SERVER: expect`. Plugin names are UPPERCASE (`[A-Z0-9][A-Z0-9_-]{0,63}`; the viewer
 refuses a lowercase name with 400 `bad_request`) and may not be a built-in step command
-(CLICK, VERIFY, WAIT, IF, END, …: 400 `reserved_name`). The colon is required. The old
+(CLICK, VERIFY, SYSTEM, WAIT, IF, END, …: 400 `reserved_name`). The colon is required. The old
 `PLUGIN: <name> <action>` step was removed: it is a parse error naming the replacement.
 The vision steps run under the AI plugin's name (default `AI`, renamable):
 `AI: VERIFY <text>`, `AI: CLICK <text>`, `AI: INPUT <field> "<text>"` — bare `VERIFY:`,
@@ -519,6 +520,15 @@ Setup:
   steps, wrap them in a block: a line `IF IOS:` (or `IF ANDROID:`), the steps,
   then `END IF` (or `END IF IOS`). Blocks don't nest, and a missing or
   mismatched `END IF` fails the test.
+- System steps are built in: `SYSTEM: HOME` (leave the app), `SYSTEM: BACK`
+  (Android back button), `SYSTEM: SWIPE_BACK` (edge swipe from the left,
+  the back gesture on iOS and on Android gesture navigation; runs on both
+  platforms), `SYSTEM: RECENTS` (app switcher) and
+  `SYSTEM: WAIT <seconds>` (`SYSTEM: WAIT 2.5`). BACK and RECENTS are Android
+  only: write them under `IF ANDROID:` (`IF ANDROID: SYSTEM: BACK` or an
+  `IF ANDROID:` block). In a case whose DEVICE lines are all android the
+  `IF` isn't needed. Anywhere else they are a parse error, so the test fails.
+  The old bare `WAIT: <n>` step is a parse error naming the replacement.
 - Screen recordings are made on the controller and downloaded to the run's
   outputs dir when recording stops.
 

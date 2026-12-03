@@ -15,13 +15,16 @@ log into step lines in ONE batch:
     long-press -> <PREFIX>: <cmd for long_press> <description> when the AI
                   plugin advertises one, else a `#` comment
     swipe      -> SWIPE: up|down|left|right (built in, no AI)
-    keyevent   -> `# back|home|recents (no step for this yet)` comment
+    swipe-back -> SYSTEM: SWIPE_BACK (the Swipe back button, built in, no AI)
+    keyevent   -> SYSTEM: HOME for key 3, IF ANDROID: SYSTEM: BACK|RECENTS for
+                  key 4/187 (built in, no AI; BACK/RECENTS are Android only);
+                  any other key code -> `# key N (no step for this yet)` comment
 
 PREFIX is the AI plugin's /health plugin.name and the command names come from
 its /health `commands` list ({name, usage, action}); the viewer never invents
 a command: an action kind the plugin has no command for becomes a comment
 line plus a warning. A pause longer than WAIT_THRESHOLD_SECS between two
-actions becomes `WAIT: <gap rounded to 0.5 s, capped at WAIT_CAP_SECS>`.
+actions becomes `SYSTEM: WAIT <gap rounded to 0.5 s, capped at WAIT_CAP_SECS>`.
 
 Standard library only; the AI call is injected (`describe`) so the
 conversion is testable without a model.
@@ -44,7 +47,9 @@ COMMAND_ACTIONS = ("tap", "text", "check", "long_press")
 COMMAND_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,31}$")
 PREFIX_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 RECORDING_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+# Remote-control key codes that become `SYSTEM: <action>` steps.
 KEY_NAMES = {3: "home", 4: "back", 187: "recents"}
+ANDROID_ONLY_KEYS = ("BACK", "RECENTS")
 
 
 class RecorderError(Exception):
@@ -209,8 +214,10 @@ def wait_seconds(gap):
 
 
 def wait_line(seconds):
-    """`WAIT: 2.5`, whole numbers as `WAIT: 3`."""
-    return f"WAIT: {int(seconds)}" if float(seconds).is_integer() else f"WAIT: {seconds:g}"
+    """`SYSTEM: WAIT 2.5`, whole numbers as `SYSTEM: WAIT 3`."""
+    if float(seconds).is_integer():
+        return f"SYSTEM: WAIT {int(seconds)}"
+    return f"SYSTEM: WAIT {seconds:g}"
 
 
 def swipe_direction(payload):
@@ -277,8 +284,16 @@ def build_steps(actions, prefix, commands, describe):
         kind, p = a["kind"], a["payload"]
         if kind == "swipe":
             lines.append(f"SWIPE: {swipe_direction(p)}")
+        elif kind == "swipe-back":
+            lines.append("SYSTEM: SWIPE_BACK")
+        elif kind == "keyevent" and p.get("code") in KEY_NAMES:
+            action = KEY_NAMES[p["code"]].upper()
+            # BACK/RECENTS are Android only: the runner refuses them outside IF ANDROID:
+            # (unless every DEVICE line is android), so guard them here.
+            lines.append(f"IF ANDROID: SYSTEM: {action}" if action in ANDROID_ONLY_KEYS
+                         else f"SYSTEM: {action}")
         elif kind == "keyevent":
-            lines.append(_no_step(KEY_NAMES.get(p.get("code"), f"key {p.get('code')}"), warnings))
+            lines.append(_no_step(f"key {p.get('code')}", warnings))
         elif kind in ("tap", "long-press", "check", "text"):
             lines.append(_ai_line(n, a, last_tap, prefix, commands, describe, warnings))
         else:

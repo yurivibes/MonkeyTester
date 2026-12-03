@@ -57,7 +57,7 @@ class RunnerSavesSourcesTests(unittest.TestCase):
         self.assertEqual((t / "home" / "INSTRUCTION.txt").read_text(), "MODE: everytime\n")
 
     def test_single_case_copies_flat(self):
-        write_tests(self.src, {"INSTRUCTION.txt": "MODE: once\n", "a.txt": "WAIT: 1\n"})
+        write_tests(self.src, {"INSTRUCTION.txt": "MODE: once\n", "a.txt": "SYSTEM: WAIT 1\n"})
         core.save_test_sources(self.resolve(self.src))
         self.assertEqual(sorted(p.name for p in (self.run_dir / "tests").iterdir()),
                          ["INSTRUCTION.txt", "a.txt"])
@@ -87,9 +87,9 @@ class ApiTestSourceTests(ServerCase):
 
     def test_single_case_without_instruction(self):
         self.result("results/a_result.json", test="a")
-        write_tests(self.runs / "run_1", {"tests/a.txt": "WAIT: 1\n"})
+        write_tests(self.runs / "run_1", {"tests/a.txt": "SYSTEM: WAIT 1\n"})
         src = self.get_json("/api/test/run_1/a")["test_source"]
-        self.assertEqual(src, {"test_file": "a.txt", "test": "WAIT: 1\n", "instruction": None})
+        self.assertEqual(src, {"test_file": "a.txt", "test": "SYSTEM: WAIT 1\n", "instruction": None})
 
     def test_old_run_without_copy_has_no_source(self):
         self.result("results/a_result.json", test="a")

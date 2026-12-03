@@ -28,7 +28,7 @@ from tests.build_fixture import BUILD_ID, add_build
 PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 32
 
 
-def part(path, content=b"WAIT: 0\n"):
+def part(path, content=b"SYSTEM: WAIT 0\n"):
     """A parsed multipart file part, as app.parse_multipart_form returns it."""
     return {"filename": os.path.basename(path), "path": path, "content": content}
 
@@ -157,7 +157,7 @@ class CollectPayloadTests(unittest.TestCase):
             self.assertIn(text, err)
 
     def test_absolute_ref_fails(self):
-        self.assertCollectError({"t.txt": "WAIT: 1\nX @file:/etc/hostname\n"}, {},
+        self.assertCollectError({"t.txt": "SYSTEM: WAIT 1\nX @file:/etc/hostname\n"}, {},
                                 "case case_a", "t.txt line 2", "@file:/etc/hostname",
                                 "must be a relative path")
 
@@ -321,7 +321,7 @@ class RunTestEndpointTests(ServerCase):
     def test_payloads_are_staged_next_to_the_tests(self):
         status, payload = self.post([
             ("tests", "a/INSTRUCTION.txt", b"MODE: once\n"),
-            ("tests", "a/t.txt", b"WAIT: 0\n"),
+            ("tests", "a/t.txt", b"SYSTEM: WAIT 0\n"),
             ("payloads", "a/payloads/x.json", b'{"x":1}')])
         self.assertEqual(status, 200, payload)
         fake = self.runs / payload["run_id"] / "fake.json"
@@ -334,7 +334,7 @@ class RunTestEndpointTests(ServerCase):
     def test_bad_payload_is_a_400(self):
         status, payload = self.post([
             ("tests", "a/INSTRUCTION.txt", b"MODE: once\n"),
-            ("tests", "a/t.txt", b"WAIT: 0\n"),
+            ("tests", "a/t.txt", b"SYSTEM: WAIT 0\n"),
             ("payloads", "a/../x.json", b"{}")])
         self.assertEqual(status, 400)
         self.assertIn("Payload 'a/../x.json'", payload["error"])

@@ -14,6 +14,7 @@ from unittest.mock import patch
 import app
 import builds
 import recorder
+from tests.test_platform_steps import core
 from tests import fake_mobile_controller
 from tests.fake_build_plugin import REPO, FakeBuildPlugin
 from tests.fake_build_plugin import start as start_build_plugin
@@ -44,19 +45,20 @@ class WaitTests(unittest.TestCase):
             self.assertEqual(recorder.wait_seconds(gap), want, gap)
 
     def test_line_format(self):
-        self.assertEqual(recorder.wait_line(2.5), "WAIT: 2.5")
-        self.assertEqual(recorder.wait_line(3.0), "WAIT: 3")
-        self.assertEqual(recorder.wait_line(10), "WAIT: 10")
-        # The runner does float(args) on it.
-        self.assertEqual(float(recorder.wait_line(7.5).split(": ")[1]), 7.5)
+        self.assertEqual(recorder.wait_line(2.5), "SYSTEM: WAIT 2.5")
+        self.assertEqual(recorder.wait_line(3.0), "SYSTEM: WAIT 3")
+        self.assertEqual(recorder.wait_line(10), "SYSTEM: WAIT 10")
+        # The runner parses the line back to the same number of seconds.
+        step = core.parse_steps([recorder.wait_line(7.5)])[0]
+        self.assertEqual((step["command"], step["system"], step["seconds"]), ("SYSTEM", "WAIT", 7.5))
 
     def test_waits_sit_between_the_two_actions_only(self):
-        actions = [act("swipe", 0.0, 0.5, x1=500, y1=1800, x2=500, y2=300),   # first: no WAIT before
-                   act("swipe", 3.6, 4.0, x1=500, y1=300, x2=500, y2=1800),   # gap 3.1 -> WAIT: 3
+        actions = [act("swipe", 0.0, 0.5, x1=500, y1=1800, x2=500, y2=300),   # first: no SYSTEM: WAIT before
+                   act("swipe", 3.6, 4.0, x1=500, y1=300, x2=500, y2=1800),   # gap 3.1 -> SYSTEM: WAIT 3
                    act("swipe", 5.9, 6.2, x1=100, y1=900, x2=900, y2=950),    # gap 1.9 -> none
-                   act("swipe", 8.5, 9.0, x1=900, y1=900, x2=100, y2=950)]    # gap 2.3 -> WAIT: 2.5
+                   act("swipe", 8.5, 9.0, x1=900, y1=900, x2=100, y2=950)]    # gap 2.3 -> SYSTEM: WAIT 2.5
         steps, warnings = recorder.build_steps(actions, "AI", SPEC_COMMANDS, None)
-        self.assertEqual(steps, "SWIPE: up\nWAIT: 3\nSWIPE: down\nSWIPE: right\nWAIT: 2.5\nSWIPE: left\n")
+        self.assertEqual(steps, "SWIPE: up\nSYSTEM: WAIT 3\nSWIPE: down\nSWIPE: right\nSYSTEM: WAIT 2.5\nSWIPE: left\n")
         self.assertEqual(warnings, [])
 
 
@@ -104,15 +106,25 @@ class StepBuildingTests(unittest.TestCase):
         self.assertEqual(len(warnings), 1)
         self.assertEqual([k for k, _, _ in self.asked], ["tap", "check"])
 
-    def test_actions_without_step_syntax_become_comments(self):
+    def test_home_back_recents_keys_become_system_steps(self):
         actions = [act("keyevent", 0, 0.1, frame=None, code=4), act("keyevent", 0.2, 0.3, frame=None, code=3),
-                   act("keyevent", 0.4, 0.5, frame=None, code=187),
+                   act("keyevent", 0.4, 0.5, frame=None, code=187)]
+        steps, warnings = recorder.build_steps(actions, "AI", SPEC_COMMANDS, self.describe)
+        self.assertEqual(steps, "IF ANDROID: SYSTEM: BACK\nSYSTEM: HOME\nIF ANDROID: SYSTEM: RECENTS\n")
+        self.assertEqual(warnings, [])
+        self.assertEqual(self.asked, [])  # no AI call
+        parsed = core.parse_steps(steps.splitlines())
+        self.assertEqual([(s["command"], s["system"]) for s in parsed],
+                         [("SYSTEM", "BACK"), ("SYSTEM", "HOME"), ("SYSTEM", "RECENTS")])
+        self.assertFalse(any(s.get("error") for s in parsed))
+
+    def test_actions_without_step_syntax_become_comments(self):
+        actions = [act("keyevent", 0, 0.1, frame=None, code=66),
                    act("long-press", 0.6, 1.4, x=10, y=20, duration_ms=800)]
         steps, warnings = recorder.build_steps(actions, "AI", SPEC_COMMANDS, self.describe)
-        self.assertEqual(steps, "# back (no step for this yet)\n# home (no step for this yet)\n"
-                                "# recents (no step for this yet)\n"
+        self.assertEqual(steps, "# key 66 (no step for this yet)\n"
                                 "# long-press at 10,20 (no step for this yet)\n")
-        self.assertEqual(len(warnings), 4)
+        self.assertEqual(warnings, ["key 66: no step for this yet", "long-press at 10,20: no step for this yet"])
         self.assertEqual(self.asked, [])
 
     def test_long_press_uses_a_long_press_command_when_advertised(self):
@@ -299,15 +311,17 @@ class RecordRouteTests(RecordRouteCase):
         sends = [{"action": "tap", "x": 540, "y": 1200},
                  {"action": "text", "text": "a@b.c"},
                  {"action": "swipe", "x1": 500, "y1": 1800, "x2": 510, "y2": 300, "duration_ms": 300},
-                 {"action": "keyevent", "code": 4}]
+                 {"action": "keyevent", "code": 4},
+                 {"action": "swipe-back"}]
         for n, body in enumerate(sends, 1):
             status, _, out = self.post(f"/api/device-action/{PHONE}", body)
             self.assertEqual(status, 200, out)
             self.assertEqual(out["recording"], {"id": rid, "actions": n})
         status, _, out = self.post(f"/api/record/{rid}/check")
-        self.assertEqual((status, out), (200, {"actions": 5}))
-        # Every action still reached the controller unchanged.
-        self.assertEqual([p for _, p, _ in self.fake.actions], sends)
+        self.assertEqual((status, out), (200, {"actions": 6}))
+        # Every action still reached the controller unchanged; Swipe back as the edge swipe.
+        edge = {"action": "swipe", "x1": 2, "y1": 1194, "x2": 756, "y2": 1194, "duration_ms": 300}
+        self.assertEqual([p for _, p, _ in self.fake.actions], sends[:-1] + [edge])
         # Frames: tap, text, check (swipe/keys need none).
         self.assertEqual(self.fake.frames, [PHONE] * 3)
         # A 3.2 s pause before the swipe.
@@ -319,9 +333,9 @@ class RecordRouteTests(RecordRouteCase):
         status, _, out = self.post(f"/api/record/{rid}/stop")
         self.assertEqual(status, 200, out)
         self.assertEqual(out["steps"], 'MYAI: CLICK Login button\nMYAI: INPUT Email field "a@b.c"\n'
-                                       "WAIT: 3\nSWIPE: up\n# back (no step for this yet)\n"
-                                       "MYAI: VERIFY Login screen with an Email field\n")
-        self.assertEqual(out["warnings"], ["back: no step for this yet"])
+                                       "SYSTEM: WAIT 3\nSWIPE: up\nIF ANDROID: SYSTEM: BACK\n"
+                                       "SYSTEM: SWIPE_BACK\nMYAI: VERIFY Login screen with an Email field\n")
+        self.assertEqual(out["warnings"], [])
         self.assertEqual(len(FakeAiPlugin.chats), 3)  # tap, text, check
         self.assertEqual(FakeAiPlugin.refused, 0)
         # Discarded after stop: nothing more is logged and stop again is 404.
@@ -399,7 +413,7 @@ class RecordPrTests(RecordRouteCase):
 
     def pr(self, **overrides):
         body = {"project": REPO, "base": "master", "case": "eula", "new_case": False,
-                "file": "login_recorded.txt", "content": "AI: CLICK Login button\nWAIT: 2.5"}
+                "file": "login_recorded.txt", "content": "AI: CLICK Login button\nSYSTEM: WAIT 2.5"}
         body.update(overrides)
         return self.post("/api/record/pr", body)
 
@@ -428,11 +442,11 @@ class RecordPrTests(RecordRouteCase):
         self.assertEqual(headers.get("X-Plugin-Token"), BUILD_TOKEN)
         self.assertEqual(payload, {
             "base": "master", "case": "eula", "new_case": False, "file": "login_recorded.txt",
-            "content": "AI: CLICK Login button\nWAIT: 2.5\n",
+            "content": "AI: CLICK Login button\nSYSTEM: WAIT 2.5\n",
             "title": "Add recorded test eula/login_recorded.txt",
             "body": "Recorded on the MonkeyTester Devices page (device moto g power, AI plugin MYAI)."})
         self.assertEqual(FakeBuildPlugin.written[0]["files"],
-                         {"mt-tests/eula/login_recorded.txt": "AI: CLICK Login button\nWAIT: 2.5\n"})
+                         {"mt-tests/eula/login_recorded.txt": "AI: CLICK Login button\nSYSTEM: WAIT 2.5\n"})
 
     def test_pr_with_a_new_case_adds_instruction_txt(self):
         status, _, body = self.pr(case="onboarding", new_case=True)

@@ -390,12 +390,13 @@ LOOSE_PLUGIN_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 
 # Names a plugin may not take, because a test step with that command is a
 # built-in: every command test_runner_core.execute_step dispatches (a unit
-# test asserts they are a subset of this set), the retired PLUGIN step, the
+# test asserts they are a subset of this set), the retired PLUGIN and bare
+# WAIT steps (WAIT is `SYSTEM: WAIT <seconds>` now), the
 # IF / END block keywords and the INSTRUCTION.txt header keys. The viewer
 # refuses to register or rename a plugin to one (400 reserved_name).
 RESERVED_STEP_NAMES = frozenset({
     "SCREENSHOT", "SAVE_SCREENSHOT", "START_RECORDING", "STOP_RECORDING", "VERIFY",
-    "CLICK", "INPUT", "SWIPE", "WAIT", "SCRIPT", "UNINSTALL", "INSTALL", "DIAGNOSE",
+    "CLICK", "INPUT", "SWIPE", "WAIT", "SYSTEM", "SCRIPT", "UNINSTALL", "INSTALL", "DIAGNOSE",
     "PLUGIN", "SNAPSHOT", "ASSERT_LAYOUT", "MOTION", "LAUNCH",
     "IF", "END",
     "MODE", "CLEAR_DATA", "REINSTALL_APP", "DEVICE",

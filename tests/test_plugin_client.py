@@ -386,17 +386,17 @@ class BlockParseTests(unittest.TestCase):
         self.assertFalse(any("error" in s for s in steps))
 
     def test_block_needs_indentation_to_start_but_not_after(self):
-        steps = self.parse("ESP32: expect\n  a\nb\n END\nWAIT: 1")
+        steps = self.parse("ESP32: expect\n  a\nb\n END\nSYSTEM: WAIT 1")
         self.assertEqual(steps[0]["block"], ["a", "b"])
-        self.assertEqual([s["command"] for s in steps], ["ESP32", "WAIT"])
-        steps = self.parse("ESP32: clear\nWAIT: 1")
-        self.assertEqual([s["command"] for s in steps], ["ESP32", "WAIT"])
+        self.assertEqual([s["command"] for s in steps], ["ESP32", "SYSTEM"])
+        steps = self.parse("ESP32: clear\nSYSTEM: WAIT 1")
+        self.assertEqual([s["command"] for s in steps], ["ESP32", "SYSTEM"])
         self.assertNotIn("block", steps[0])
 
     def test_end_right_after_the_step_is_an_empty_block(self):
-        steps = self.parse("ESP32: expect\nEND\nWAIT: 1")
+        steps = self.parse("ESP32: expect\nEND\nSYSTEM: WAIT 1")
         self.assertEqual(steps[0]["block"], [])
-        self.assertEqual([s["command"] for s in steps], ["ESP32", "WAIT"])
+        self.assertEqual([s["command"] for s in steps], ["ESP32", "SYSTEM"])
 
     def test_end_must_be_the_whole_line(self):
         steps = self.parse("ESP32: expect\n  END of story\n  ENDING\nEND")
@@ -404,15 +404,15 @@ class BlockParseTests(unittest.TestCase):
         self.assertNotIn("error", steps[0])
 
     def test_unterminated_block_is_an_error_with_its_line(self):
-        steps = self.parse("WAIT: 1\nESP32: expect\n  GET / -> 200\nAI: VERIFY x\n")
+        steps = self.parse("SYSTEM: WAIT 1\nESP32: expect\n  GET / -> 200\nAI: VERIFY x\n")
         self.assertEqual(len(steps), 2)
         self.assertIn("line 2", steps[1]["error"])
         self.assertIn("no END", steps[1]["error"])
         self.assertEqual(steps[1]["block"], ["GET / -> 200", "AI: VERIFY x"])
 
     def test_stray_end_is_an_error(self):
-        steps = self.parse("WAIT: 1\nEND\nWAIT: 2")
-        self.assertEqual([s["command"] for s in steps], ["WAIT", "END", "WAIT"])
+        steps = self.parse("SYSTEM: WAIT 1\nEND\nSYSTEM: WAIT 2")
+        self.assertEqual([s["command"] for s in steps], ["SYSTEM", "END", "SYSTEM"])
         self.assertIn("line 2", steps[1]["error"])
         self.assertNotIn("error", steps[0])
 

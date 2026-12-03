@@ -260,17 +260,22 @@ def _cached_screen_size():
 
 # ── Input ──
 
-def _action(name, **params):
+def _action_result(name, **params):
+    """POST one device action; returns (ok, response body or None)."""
     timeout = params.pop("timeout", 60)
     try:
         ok, body = _post(_device_path("actions"), {"action": name, **params},
                          timeout=timeout)
     except RuntimeError as e:
         print(f"  [{_ts()}] -> ERROR: {e}")
-        return False
+        return False, None
     if not ok:
         print(f"  [{_ts()}] -> {name} error: {_error_text(body)}")
-    return ok
+    return ok, body
+
+
+def _action(name, **params):
+    return _action_result(name, **params)[0]
 
 
 def click(x, y):
@@ -318,6 +323,14 @@ def swipe(start_x, start_y, end_x, end_y, duration_ms=300):
     return ok
 
 
+def swipe_back():
+    """Edge swipe back: from the left edge (2 px in) to 70% of the width at
+    mid-height. Android with gesture navigation and iOS navigation stacks treat
+    it as Back (Android 3-button navigation ignores it)."""
+    w, h = get_screen_size()
+    return swipe(2, h // 2, int(w * 0.7), h // 2, duration_ms=300)
+
+
 def swipe_up(amount=0.3):
     w, h = get_screen_size()
     return swipe(w // 2, int(h * (1 - amount)), w // 2, int(h * amount))
@@ -340,8 +353,20 @@ def swipe_right(amount=0.3):
 
 def keyevent(code):
     """Press an Android key code; the controller maps common ones on iOS."""
+    return press_key(code)[0]
+
+
+def press_key(code):
+    """keyevent(code), returning (ok, skipped): `skipped` is the controller's
+    reason text when it answered {"skipped": ...} instead of pressing (a
+    code it does not map on iOS), else None."""
     print(f"  [{_ts()}] KEY: {code}")
-    return _action("keyevent", code=str(code))
+    ok, body = _action_result("keyevent", code=str(code))
+    skipped = None
+    if ok and isinstance(body, dict):
+        value = body.get("value")
+        skipped = (value.get("skipped") if isinstance(value, dict) else None) or body.get("skipped")
+    return ok, (str(skipped) if skipped else None)
 
 # ── App lifecycle ──
 

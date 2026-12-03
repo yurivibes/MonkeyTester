@@ -66,7 +66,7 @@ class BuildFailedOnlyRunTests(unittest.TestCase):
             case = Path(d) / "tests" / "time-check"
             case.mkdir(parents=True)
             (case / "INSTRUCTION.txt").write_text("MODE: once\n")
-            (case / "01_a.txt").write_text("WAIT: 0\n")
+            (case / "01_a.txt").write_text("SYSTEM: WAIT 0\n")
             out = Path(d) / "out"
             out.mkdir()
             log = Path(d) / "build_log_android.txt"
@@ -102,8 +102,8 @@ class RecordBuildFailureTests(unittest.TestCase):
         case = Path(self.tmp.name) / "tests" / "onboarding"
         case.mkdir(parents=True)
         (case / "INSTRUCTION.txt").write_text("MODE: once\n")
-        (case / "01_a.txt").write_text("WAIT: 0\nWAIT: 0\n")
-        (case / "02_b.txt").write_text("WAIT: 0\n")
+        (case / "01_a.txt").write_text("SYSTEM: WAIT 0\nSYSTEM: WAIT 0\n")
+        (case / "02_b.txt").write_text("SYSTEM: WAIT 0\n")
         args = argparse.Namespace(test_files=None, test_file=None, test_dir=str(case.parent))
         with redirect_stdout(io.StringIO()):
             self.files = core.resolve_test_files(args)
@@ -187,7 +187,7 @@ class ViewerTests(ServerCase):
         except urllib.error.HTTPError as e:
             return e.code, json.loads(e.read())
 
-    TESTS = [("tests", "c/INSTRUCTION.txt", b"MODE: once\n"), ("tests", "c/t.txt", b"WAIT: 0\n")]
+    TESTS = [("tests", "c/INSTRUCTION.txt", b"MODE: once\n"), ("tests", "c/t.txt", b"SYSTEM: WAIT 0\n")]
 
     def argv(self):
         deadline = time.time() + 10
@@ -231,7 +231,7 @@ class SubmitTests(unittest.TestCase):
             case = Path(tmp) / "tests" / "c"
             case.mkdir(parents=True)
             (case / "INSTRUCTION.txt").write_text("MODE: once\n")
-            (case / "t.txt").write_text("WAIT: 0\n")
+            (case / "t.txt").write_text("SYSTEM: WAIT 0\n")
             apk = Path(tmp) / "app.apk"
             apk.write_bytes(b"PK")
             args = argparse.Namespace(
