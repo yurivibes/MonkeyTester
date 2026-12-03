@@ -114,7 +114,7 @@ Readiness. Never blocks on hardware.
 (`PLUGIN_NAME_RE`; the string form `"plugin": "ESP32"` is accepted too). It is the step
 command tests use (`ESP32-SERVER: expect …`): the viewer registers the plugin under it — the
 Add row refuses a lowercase name (400 `bad_request`, saying names must be uppercase) and a
-built-in step command such as `CLICK`, `VERIFY`, `SYSTEM`, `WAIT`, `IF`, `END`, `PLUGIN` or an
+built-in step command such as `CLICK`, `VERIFY`, `SYSTEM`, `MOBILE`, `WAIT`, `IF`, `END`, `PLUGIN` or an
 INSTRUCTION key (400 `reserved_name`; the set is `RESERVED_STEP_NAMES` in
 `mt-tests/scripts/plugin_client.py`). A test plugin may not take the AI plugin's name (`AI`
 or its current name: 400 `name_taken`). The Add row

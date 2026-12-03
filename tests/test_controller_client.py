@@ -19,7 +19,6 @@ class Stub(BaseHTTPRequestHandler):
     calls = []
     health = {"ok": True, "api_version": client.EXPECTED_API_VERSION}
     fail_actions = set()
-    skipped_keys = set()
     screen_fails = False
     devices = {}
 
@@ -63,8 +62,6 @@ class Stub(BaseHTTPRequestHandler):
             return self.reply(502, {"error": {"code": "device_error", "message": "boom"}})
         if self.path.endswith("/recordings"):
             return self.reply(200, {"ok": True, "token": "0123456789ab"})
-        if body.get("action") == "keyevent" and body.get("code") in Stub.skipped_keys:
-            return self.reply(200, {"ok": True, "value": {"skipped": f"keyevent {body['code']} not mapped"}})
         return self.reply(200, {"ok": True, "value": None})
 
 
@@ -81,7 +78,6 @@ class ControllerClientTests(unittest.TestCase):
     def setUp(self):
         Stub.calls = []
         Stub.fail_actions = set()
-        Stub.skipped_keys = set()
         Stub.screen_fails = False
         client._screen_sizes.clear()
         Stub.devices = {"devices": [
@@ -148,14 +144,12 @@ class ControllerClientTests(unittest.TestCase):
             self.assertTrue(client.install_apk(str(apk)))
         self.assertEqual(Stub.calls[-1], ("APP", "/devices/1.1.1.1:5/apps", b"PK\x03\x04apk"))
 
-    def test_press_key_reports_a_controller_skip(self):
-        self.assertEqual(client.press_key(187), (True, None))
-        self.assertEqual(Stub.calls[-1][1:], ("/devices/1.1.1.1:5/actions", {"action": "keyevent", "code": "187"}))
-        Stub.skipped_keys = {"187"}
-        self.assertEqual(client.press_key(187), (True, "keyevent 187 not mapped"))
-        self.assertTrue(client.keyevent(187))  # keyevent keeps returning just ok
-        Stub.fail_actions = {"keyevent"}
-        self.assertEqual(client.press_key(3), (False, None))
+    def test_mobile_action_posts_the_controller_action(self):
+        self.assertEqual(client.mobile_action("swipe-back")[0], True)
+        self.assertEqual(Stub.calls[-1][1:], ("/devices/1.1.1.1:5/actions", {"action": "swipe-back"}))
+        self.assertTrue(client.keyevent(3))
+        Stub.fail_actions = {"home", "keyevent"}
+        self.assertEqual(client.mobile_action("home")[0], False)
         self.assertFalse(client.keyevent(3))
 
     def test_delete_uses_the_delete_action(self):

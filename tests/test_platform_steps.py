@@ -1,6 +1,6 @@
 """Platform-only steps: `IF IOS: <step>` / `IF ANDROID: <step>` run on that platform
 and are SKIPPED (not failed) on the other one. Also the built-in
-`SYSTEM: HOME|BACK|SWIPE_BACK|RECENTS|WAIT <seconds>` step (BACK and RECENTS are Android only:
+`SYSTEM: WAIT <seconds>` step and the `MOBILE: HOME|BACK|RECENTS|SWIPE_BACK` steps (BACK and RECENTS are Android only:
 under IF ANDROID: or in a case whose DEVICE lines are all android)."""
 import os
 import sys
@@ -127,41 +127,27 @@ class SystemParseTests(unittest.TestCase):
     def assertParseError(self, line, message):
         self.assertEqual(self.one(line).get("error"), message)
 
-    def test_each_action(self):
-        for line, action in (("SYSTEM: HOME", "HOME"), ("IF ANDROID: SYSTEM: BACK", "BACK"),
-                             ("IF ANDROID: SYSTEM: RECENTS", "RECENTS")):
-            step = self.one(line)
-            self.assertNotIn("error", step)
-            self.assertEqual((step["command"], step["system"], step["args"]), ("SYSTEM", action, action))
+    def test_wait(self):
         step = self.one("SYSTEM: WAIT 2")
         self.assertEqual((step["command"], step["system"], step["seconds"], step["args"]),
                          ("SYSTEM", "WAIT", 2.0, "WAIT 2"))
         self.assertEqual(self.one("SYSTEM: WAIT 2.5")["seconds"], 2.5)
         self.assertEqual(self.one("SYSTEM: WAIT 0")["seconds"], 0.0)
-
-    def test_command_and_action_are_case_insensitive(self):
-        for line in ("system: home", "System: Home", "SYSTEM: hOmE"):
-            step = self.one(line)
-            self.assertEqual((step["command"], step["system"], step["args"]), ("SYSTEM", "HOME", "HOME"))
-            self.assertNotIn("error", step)
         step = self.one("system: wait 1.5")
         self.assertEqual((step["system"], step["seconds"], step["args"]), ("WAIT", 1.5, "WAIT 1.5"))
 
-    def test_missing_action(self):
-        self.assertParseError("SYSTEM:", "SYSTEM: at line 1 needs an action: HOME, BACK, SWIPE_BACK, "
-                                         "RECENTS or WAIT <seconds>")
-        self.assertParseError("SYSTEM:   ", "SYSTEM: at line 1 needs an action: HOME, BACK, SWIPE_BACK, "
-                                            "RECENTS or WAIT <seconds>")
-
-    def test_unknown_action(self):
+    def test_missing_and_unknown_action(self):
+        self.assertParseError("SYSTEM:", "SYSTEM: at line 1 needs an action: WAIT <seconds>")
+        self.assertParseError("SYSTEM:   ", "SYSTEM: at line 1 needs an action: WAIT <seconds>")
         self.assertParseError("SYSTEM: LOCK", "SYSTEM: LOCK at line 1 is not a system action; "
-                                              "use HOME, BACK, SWIPE_BACK, RECENTS or WAIT <seconds>")
+                                              "use WAIT <seconds>")
 
-    def test_key_actions_take_no_arguments(self):
-        for action in ("HOME", "BACK", "SWIPE_BACK", "RECENTS"):
-            self.assertParseError(f"SYSTEM: {action} now",
-                                  f"SYSTEM: {action} at line 1 takes no arguments")
-        self.assertParseError("SYSTEM: home twice", "SYSTEM: HOME at line 1 takes no arguments")
+    def test_mobile_actions_moved_to_mobile(self):
+        for action in ("HOME", "BACK", "RECENTS", "SWIPE_BACK"):
+            self.assertParseError(f"SYSTEM: {action}", f"SYSTEM: {action} at line 1 moved to "
+                                                       f"MOBILE: {action} (write MOBILE: {action})")
+        self.assertParseError("system: home", "SYSTEM: HOME at line 1 moved to MOBILE: HOME "
+                                              "(write MOBILE: HOME)")
 
     def test_wait_needs_a_finite_non_negative_number(self):
         msg = "SYSTEM: WAIT at line 1 needs a number of seconds (e.g. SYSTEM: WAIT 2)"
@@ -174,34 +160,78 @@ class SystemParseTests(unittest.TestCase):
                                          "(write SYSTEM: WAIT 2)")
         self.assertParseError("wait: 0.5", "WAIT: at line 1 moved to SYSTEM: WAIT <seconds> "
                                            "(write SYSTEM: WAIT 0.5)")
-        steps = core.parse_steps(["SYSTEM: HOME", "", "WAIT: 3"])
+        steps = core.parse_steps(["MOBILE: HOME", "", "WAIT: 3"])
         self.assertEqual(steps[1]["error"], "WAIT: at line 3 moved to SYSTEM: WAIT <seconds> "
                                             "(write SYSTEM: WAIT 3)")
 
+    def test_system_mobile_and_wait_are_reserved(self):
+        self.assertLessEqual({"SYSTEM", "MOBILE", "WAIT"}, core.plugin_client.RESERVED_STEP_NAMES)
+        self.assertNotIn("plugin", self.one("SYSTEM: WAIT 1"))
+        self.assertNotIn("plugin", self.one("MOBILE: HOME"))
+
+
+class MobileParseTests(unittest.TestCase):
+    one = SystemParseTests.one
+    assertParseError = SystemParseTests.assertParseError
+
+    def test_each_action(self):
+        for line, action in (("MOBILE: HOME", "HOME"), ("IF ANDROID: MOBILE: BACK", "BACK"),
+                             ("IF ANDROID: MOBILE: RECENTS", "RECENTS"),
+                             ("MOBILE: SWIPE_BACK", "SWIPE_BACK")):
+            step = self.one(line)
+            self.assertNotIn("error", step)
+            self.assertEqual((step["command"], step["mobile"], step["args"]), ("MOBILE", action, action))
+        self.assertEqual(core.mobile_controller_action("SWIPE_BACK"), "swipe-back")
+        self.assertEqual(core.mobile_controller_action("HOME"), "home")
+
+    def test_command_and_action_are_case_insensitive(self):
+        for line in ("mobile: home", "Mobile: Home", "MOBILE: hOmE"):
+            step = self.one(line)
+            self.assertEqual((step["command"], step["mobile"], step["args"]), ("MOBILE", "HOME", "HOME"))
+            self.assertNotIn("error", step)
+        self.assertEqual(self.one("mobile: swipe_back")["mobile"], "SWIPE_BACK")
+
+    def test_missing_and_unknown_action(self):
+        msg = "MOBILE: at line 1 needs an action: HOME, BACK, RECENTS or SWIPE_BACK"
+        self.assertParseError("MOBILE:", msg)
+        self.assertParseError("MOBILE:   ", msg)
+        self.assertParseError("MOBILE: LOCK", "MOBILE: LOCK at line 1 is not a mobile action; "
+                                              "use HOME, BACK, RECENTS or SWIPE_BACK")
+        self.assertParseError("MOBILE: WAIT 2", "MOBILE: WAIT at line 1 is not a mobile action; "
+                                                "use HOME, BACK, RECENTS or SWIPE_BACK")
+
+    def test_actions_take_no_arguments(self):
+        for action in ("HOME", "SWIPE_BACK"):
+            self.assertParseError(f"MOBILE: {action} now", f"MOBILE: {action} at line 1 takes no arguments")
+        for action in ("BACK", "RECENTS"):
+            self.assertParseError(f"IF ANDROID: MOBILE: {action} now",
+                                  f"MOBILE: {action} at line 1 takes no arguments")
+
     def test_errors_carry_the_line_number(self):
-        steps = core.parse_steps(["SYSTEM: HOME", "# c", "SYSTEM: JUMP"])
+        steps = core.parse_steps(["MOBILE: HOME", "# c", "MOBILE: JUMP"])
         self.assertIn("at line 3", steps[1]["error"])
 
     def test_back_and_recents_need_if_android(self):
         for action in ("BACK", "RECENTS"):
-            step = self.one(f"SYSTEM: {action}")
-            self.assertEqual(step["error"], f"SYSTEM: {action} at line 1 is Android only; put it under "
+            step = self.one(f"MOBILE: {action}")
+            self.assertEqual(step["error"], f"MOBILE: {action} at line 1 is Android only; put it under "
                                             f"IF ANDROID: (or make every DEVICE line in INSTRUCTION.txt android)")
             self.assertNotIn("platform", step)  # fails on every device, Android too
-            step = self.one(f"IF IOS: SYSTEM: {action}")
-            self.assertEqual(step["error"], f"SYSTEM: {action} at line 1 is Android only; "
+            step = self.one(f"IF IOS: MOBILE: {action}")
+            self.assertEqual(step["error"], f"MOBILE: {action} at line 1 is Android only; "
                                             f"it can't run under IF IOS:")
             self.assertNotIn("platform", step)
-            steps = core.parse_steps(["IF IOS:", f"  SYSTEM: {action}", "END IF"])
+            steps = core.parse_steps(["IF IOS:", f"  MOBILE: {action}", "END IF"])
             self.assertIn("Android only", steps[0]["error"])
-        self.assertNotIn("error", self.one("SYSTEM: HOME"))
+        self.assertNotIn("error", self.one("MOBILE: HOME"))
+        self.assertNotIn("error", self.one("MOBILE: SWIPE_BACK"))  # both platforms
 
     def test_android_only_case_needs_no_if(self):
         for action in ("BACK", "RECENTS"):
-            step = core.parse_steps([f"SYSTEM: {action}"], android_only=True)[0]
+            step = core.parse_steps([f"MOBILE: {action}"], android_only=True)[0]
             self.assertNotIn("error", step)
             self.assertNotIn("platform", step)
-            self.assertIn("error", core.parse_steps([f"IF IOS: SYSTEM: {action}"], android_only=True)[0])
+            self.assertIn("error", core.parse_steps([f"IF IOS: MOBILE: {action}"], android_only=True)[0])
 
     def test_android_only_is_read_from_the_case_device_lines(self):
         self.assertTrue(core.case_is_android_only(["android, physical"]))
@@ -213,7 +243,7 @@ class SystemParseTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             case = Path(tmp)
             test = case / "01_a.txt"
-            test.write_text("SYSTEM: BACK\n")
+            test.write_text("MOBILE: BACK\n")
             (case / "INSTRUCTION.txt").write_text("MODE: once\nDEVICE: android, physical\n")
             self.assertNotIn("error", core.parse_test_file(str(test))[0])
             (case / "INSTRUCTION.txt").write_text("MODE: once\nDEVICE: android, physical\n"
@@ -221,99 +251,88 @@ class SystemParseTests(unittest.TestCase):
             self.assertIn("Android only", core.parse_test_file(str(test))[0]["error"])
 
     def test_if_prefix_and_block(self):
-        steps = core.parse_steps(["IF IOS: SYSTEM: HOME", "if android: system: back",
-                                  "IF ANDROID:", "  SYSTEM: RECENTS", "END IF"])
-        self.assertEqual([(s["system"], s["platform"]) for s in steps],
+        steps = core.parse_steps(["IF IOS: MOBILE: HOME", "if android: mobile: back",
+                                  "IF ANDROID:", "  MOBILE: RECENTS", "END IF"])
+        self.assertEqual([(s["mobile"], s["platform"]) for s in steps],
                          [("HOME", "ios"), ("BACK", "android"), ("RECENTS", "android")])
         self.assertFalse(any("error" in s for s in steps))
 
-    def test_system_and_wait_are_reserved(self):
-        self.assertLessEqual({"SYSTEM", "WAIT"}, core.plugin_client.RESERVED_STEP_NAMES)
-        self.assertNotIn("plugin", self.one("SYSTEM: HOME"))
 
-
-class SystemExecuteTests(unittest.TestCase):
-    def run_step(self, line, platform, key_reply=(True, None)):
+class SystemAndMobileExecuteTests(unittest.TestCase):
+    def run_step(self, line, platform, reply=(True, {"ok": True, "value": {"ok": True}})):
         step = core.parse_steps([line])[0]
         with patch.dict(os.environ, {"DEVICE_PLATFORM": platform}), \
-             patch.object(core.controller, "_action_result",
-                          return_value=(key_reply[0], {"ok": True, "value": key_reply[1]})) as action, \
+             patch.object(core.controller, "_action_result", return_value=reply) as action, \
              patch.object(core.time, "sleep") as sleep, \
              patch("builtins.print") as out:
             ok = core.execute_step(step)
         log = "\n".join(" ".join(str(a) for a in c.args) for c in out.call_args_list)
         return ok, action, sleep, log
 
-    def test_swipe_back_is_an_edge_swipe_on_both_platforms(self):
-        step = core.parse_steps(["system: swipe_back"])[0]
-        self.assertEqual((step["system"], step["args"]), ("SWIPE_BACK", "SWIPE_BACK"))
-        self.assertNotIn("error", step)  # both platforms: no IF needed
-        for platform in ("android", "ios"):
-            with patch.dict(os.environ, {"DEVICE_PLATFORM": platform}), \
-                 patch.object(core.controller, "get_screen_size", return_value=(1080, 2388)), \
-                 patch.object(core.controller, "_action", return_value=True) as action, \
-                 patch.object(core.time, "sleep"), patch("builtins.print") as out:
-                self.assertTrue(core.execute_step(step))
-            action.assert_called_once_with("swipe", x1=2, y1=1194, x2=756, y2=1194,
-                                           duration_ms=300, timeout=90)
-            log = "\n".join(" ".join(str(a) for a in c.args) for c in out.call_args_list)
-            self.assertIn("-> SYSTEM SWIPE_BACK complete", log)
-        with patch.object(core.controller, "get_screen_size", return_value=(1080, 2388)), \
-             patch.object(core.controller, "_action", return_value=False), \
-             patch.object(core.time, "sleep"), patch("builtins.print"):
-            self.assertFalse(core.execute_step(step))
+    def test_mobile_steps_run_the_controller_actions(self):
+        for line, name in (("MOBILE: HOME", "home"), ("IF ANDROID: MOBILE: BACK", "back"),
+                           ("IF ANDROID: MOBILE: RECENTS", "recents"),
+                           ("MOBILE: SWIPE_BACK", "swipe-back")):
+            for platform in ("android", "ios") if name in ("home", "swipe-back") else ("android",):
+                ok, action, sleep, log = self.run_step(line, platform)
+                self.assertTrue(ok, log)
+                action.assert_called_once_with(name, timeout=90)
+                self.assertIn(f"-> MOBILE {name.upper().replace('-', '_')} complete", log)
+                if name == "swipe-back":
+                    sleep.assert_called_once_with(1)
+                else:
+                    sleep.assert_not_called()
 
-    def test_android_keys(self):
-        for action, code in (("HOME", 3), ("BACK", 4), ("RECENTS", 187)):
-            line = f"SYSTEM: {action}" if action == "HOME" else f"IF ANDROID: SYSTEM: {action}"
-            ok, key, _, log = self.run_step(line, "android")
-            self.assertTrue(ok, log)
-            key.assert_called_once_with("keyevent", code=str(code))
-            self.assertIn(f"-> SYSTEM {action}", log)
+    def test_an_old_controller_names_the_update(self):
+        ok, _, _, log = self.run_step("MOBILE: SWIPE_BACK", "android",
+                                      reply=(False, {"error": {"code": "unknown_action",
+                                                               "message": "unknown action: 'swipe-back'"}}))
+        self.assertFalse(ok)
+        self.assertIn("MOBILE: SWIPE_BACK needs a Mobile Controller with the 'swipe-back' action "
+                      "(update MonkeyTester-Plugin-Mobile-Controller)", log)
 
-    def test_ios_home_presses_key_3(self):
-        ok, key, _, log = self.run_step("SYSTEM: HOME", "ios")
-        self.assertTrue(ok, log)
-        key.assert_called_once_with("keyevent", code="3")
+    def test_a_failed_action_fails(self):
+        ok, _, _, log = self.run_step("MOBILE: HOME", "android",
+                                      reply=(False, {"error": {"code": "device_error", "message": "x"}}))
+        self.assertFalse(ok)
+        self.assertIn("-> ERROR: MOBILE HOME failed", log)
+        ok, _, _, _ = self.run_step("MOBILE: HOME", "android", reply=(False, None))
+        self.assertFalse(ok)
 
-    def test_unguarded_back_and_recents_fail_without_a_press(self):
+    def test_unguarded_back_and_recents_fail_without_an_action(self):
         for action in ("BACK", "RECENTS"):
             for platform in ("android", "ios"):
-                ok, key, _, log = self.run_step(f"SYSTEM: {action}", platform)
+                ok, called, _, log = self.run_step(f"MOBILE: {action}", platform)
                 self.assertFalse(ok)
-                key.assert_not_called()
+                called.assert_not_called()
                 self.assertIn("is Android only", log)
 
-    def test_a_skipped_key_press_fails(self):
-        ok, _, _, log = self.run_step("SYSTEM: HOME", "android",
-                                      key_reply=(True, {"skipped": "keyevent 3 not mapped"}))
+    def test_old_system_actions_fail_without_an_action(self):
+        ok, called, _, log = self.run_step("SYSTEM: HOME", "android")
         self.assertFalse(ok)
-        self.assertIn("controller skipped it", log)
+        called.assert_not_called()
+        self.assertIn("moved to MOBILE: HOME", log)
 
-    def test_a_failed_key_press_fails(self):
-        ok, _, _, _ = self.run_step("SYSTEM: HOME", "android", key_reply=(False, None))
-        self.assertFalse(ok)
-
-    def test_if_android_back_is_skipped_on_ios_and_never_pressed(self):
-        step = core.parse_steps(["IF ANDROID: SYSTEM: BACK"])[0]
+    def test_if_android_back_is_skipped_on_ios(self):
+        step = core.parse_steps(["IF ANDROID: MOBILE: BACK"])[0]
         with patch.dict(os.environ, {"DEVICE_PLATFORM": "ios"}):
             self.assertEqual(core.step_skipped_on_platform(step), "Only runs on Android")
-        home = core.parse_steps(["SYSTEM: HOME"])[0]
+        home = core.parse_steps(["MOBILE: HOME"])[0]
         with patch.dict(os.environ, {"DEVICE_PLATFORM": "ios"}):
             self.assertIsNone(core.step_skipped_on_platform(home))
 
     def test_wait_sleeps(self):
         for platform in ("android", "ios"):
-            ok, key, sleep, log = self.run_step("SYSTEM: WAIT 2.5", platform)
+            ok, action, sleep, log = self.run_step("SYSTEM: WAIT 2.5", platform)
             self.assertTrue(ok)
             sleep.assert_called_once_with(2.5)
-            key.assert_not_called()
+            action.assert_not_called()
             self.assertIn("-> SYSTEM WAIT complete (2.5s)", log)
 
     def test_parse_error_fails(self):
-        ok, key, sleep, _ = self.run_step("WAIT: 1", "android")
+        ok, action, sleep, _ = self.run_step("WAIT: 1", "android")
         self.assertFalse(ok)
-        key.assert_not_called()
+        action.assert_not_called()
         sleep.assert_not_called()
 
 
@@ -381,18 +400,18 @@ class RunSingleTestTests(unittest.TestCase):
         self.assertFalse(success)
         self.assertIn("has no END IF", results[-1]["step"]["error"])
 
-    def test_if_android_system_back_is_skipped_on_ios(self):
-        self.test.write_text("SYSTEM: HOME\nIF ANDROID: SYSTEM: BACK\nSYSTEM: WAIT 0\n")
+    def test_if_android_mobile_back_is_skipped_on_ios(self):
+        self.test.write_text("MOBILE: HOME\nIF ANDROID: MOBILE: BACK\nSYSTEM: WAIT 0\n")
         (success, results, *_), executed = self.run_on("ios")
         self.assertTrue(success)
-        self.assertEqual(executed, ["SYSTEM: HOME", "SYSTEM: WAIT 0"])
+        self.assertEqual(executed, ["MOBILE: HOME", "SYSTEM: WAIT 0"])
         self.assertEqual([r["status"] for r in results], ["PASS", "SKIPPED", "PASS"])
         self.assertEqual(results[1]["reason"], "Only runs on Android")
         (success, results, *_), executed = self.run_on("android")
-        self.assertEqual(executed, ["SYSTEM: HOME", "IF ANDROID: SYSTEM: BACK", "SYSTEM: WAIT 0"])
+        self.assertEqual(executed, ["MOBILE: HOME", "IF ANDROID: MOBILE: BACK", "SYSTEM: WAIT 0"])
 
-    def test_unguarded_system_back_fails_the_test_on_both_platforms(self):
-        self.test.write_text("SYSTEM: HOME\nSYSTEM: BACK\n")
+    def test_unguarded_mobile_back_fails_the_test_on_both_platforms(self):
+        self.test.write_text("MOBILE: HOME\nMOBILE: BACK\n")
         for platform in ("android", "ios"):
             with patch.dict(os.environ, {"DEVICE_PLATFORM": platform}), \
                  patch.object(core.controller, "restart_app", return_value=True), \

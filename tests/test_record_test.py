@@ -106,25 +106,25 @@ class StepBuildingTests(unittest.TestCase):
         self.assertEqual(len(warnings), 1)
         self.assertEqual([k for k, _, _ in self.asked], ["tap", "check"])
 
-    def test_home_back_recents_keys_become_system_steps(self):
-        actions = [act("keyevent", 0, 0.1, frame=None, code=4), act("keyevent", 0.2, 0.3, frame=None, code=3),
-                   act("keyevent", 0.4, 0.5, frame=None, code=187)]
+    def test_mobile_buttons_become_mobile_steps(self):
+        actions = [act("back", 0, 0.1, frame=None), act("home", 0.2, 0.3, frame=None),
+                   act("recents", 0.4, 0.5, frame=None), act("swipe-back", 0.6, 0.7, frame=None)]
         steps, warnings = recorder.build_steps(actions, "AI", SPEC_COMMANDS, self.describe)
-        self.assertEqual(steps, "IF ANDROID: SYSTEM: BACK\nSYSTEM: HOME\nIF ANDROID: SYSTEM: RECENTS\n")
+        self.assertEqual(steps, "IF ANDROID: MOBILE: BACK\nMOBILE: HOME\nIF ANDROID: MOBILE: RECENTS\n"
+                                "MOBILE: SWIPE_BACK\n")
         self.assertEqual(warnings, [])
         self.assertEqual(self.asked, [])  # no AI call
         parsed = core.parse_steps(steps.splitlines())
-        self.assertEqual([(s["command"], s["system"]) for s in parsed],
-                         [("SYSTEM", "BACK"), ("SYSTEM", "HOME"), ("SYSTEM", "RECENTS")])
+        self.assertEqual([(s["command"], s["mobile"]) for s in parsed],
+                         [("MOBILE", "BACK"), ("MOBILE", "HOME"), ("MOBILE", "RECENTS"),
+                          ("MOBILE", "SWIPE_BACK")])
         self.assertFalse(any(s.get("error") for s in parsed))
 
     def test_actions_without_step_syntax_become_comments(self):
-        actions = [act("keyevent", 0, 0.1, frame=None, code=66),
-                   act("long-press", 0.6, 1.4, x=10, y=20, duration_ms=800)]
+        actions = [act("long-press", 0.6, 1.4, x=10, y=20, duration_ms=800)]
         steps, warnings = recorder.build_steps(actions, "AI", SPEC_COMMANDS, self.describe)
-        self.assertEqual(steps, "# key 66 (no step for this yet)\n"
-                                "# long-press at 10,20 (no step for this yet)\n")
-        self.assertEqual(warnings, ["key 66: no step for this yet", "long-press at 10,20: no step for this yet"])
+        self.assertEqual(steps, "# long-press at 10,20 (no step for this yet)\n")
+        self.assertEqual(warnings, ["long-press at 10,20: no step for this yet"])
         self.assertEqual(self.asked, [])
 
     def test_long_press_uses_a_long_press_command_when_advertised(self):
@@ -311,7 +311,7 @@ class RecordRouteTests(RecordRouteCase):
         sends = [{"action": "tap", "x": 540, "y": 1200},
                  {"action": "text", "text": "a@b.c"},
                  {"action": "swipe", "x1": 500, "y1": 1800, "x2": 510, "y2": 300, "duration_ms": 300},
-                 {"action": "keyevent", "code": 4},
+                 {"action": "back"},
                  {"action": "swipe-back"}]
         for n, body in enumerate(sends, 1):
             status, _, out = self.post(f"/api/device-action/{PHONE}", body)
@@ -319,9 +319,8 @@ class RecordRouteTests(RecordRouteCase):
             self.assertEqual(out["recording"], {"id": rid, "actions": n})
         status, _, out = self.post(f"/api/record/{rid}/check")
         self.assertEqual((status, out), (200, {"actions": 6}))
-        # Every action still reached the controller unchanged; Swipe back as the edge swipe.
-        edge = {"action": "swipe", "x1": 2, "y1": 1194, "x2": 756, "y2": 1194, "duration_ms": 300}
-        self.assertEqual([p for _, p, _ in self.fake.actions], sends[:-1] + [edge])
+        # Every action still reached the controller unchanged.
+        self.assertEqual([p for _, p, _ in self.fake.actions], sends)
         # Frames: tap, text, check (swipe/keys need none).
         self.assertEqual(self.fake.frames, [PHONE] * 3)
         # A 3.2 s pause before the swipe.
@@ -333,8 +332,8 @@ class RecordRouteTests(RecordRouteCase):
         status, _, out = self.post(f"/api/record/{rid}/stop")
         self.assertEqual(status, 200, out)
         self.assertEqual(out["steps"], 'MYAI: CLICK Login button\nMYAI: INPUT Email field "a@b.c"\n'
-                                       "SYSTEM: WAIT 3\nSWIPE: up\nIF ANDROID: SYSTEM: BACK\n"
-                                       "SYSTEM: SWIPE_BACK\nMYAI: VERIFY Login screen with an Email field\n")
+                                       "SYSTEM: WAIT 3\nSWIPE: up\nIF ANDROID: MOBILE: BACK\n"
+                                       "MOBILE: SWIPE_BACK\nMYAI: VERIFY Login screen with an Email field\n")
         self.assertEqual(out["warnings"], [])
         self.assertEqual(len(FakeAiPlugin.chats), 3)  # tap, text, check
         self.assertEqual(FakeAiPlugin.refused, 0)
@@ -361,9 +360,9 @@ class RecordRouteTests(RecordRouteCase):
         with patch.object(recorder, "MAX_ACTIONS", 2):
             for _ in range(2):
                 self.assertEqual(self.post(f"/api/device-action/{PHONE}",
-                                           {"action": "keyevent", "code": 3})[0], 200)
+                                           {"action": "home"})[0], 200)
             sent = len(self.fake.actions)
-            status, _, out = self.post(f"/api/device-action/{PHONE}", {"action": "keyevent", "code": 3})
+            status, _, out = self.post(f"/api/device-action/{PHONE}", {"action": "home"})
             self.assertEqual((status, out["code"]), (409, "recording_full"))
             self.assertEqual(len(self.fake.actions), sent)  # not relayed
             self.assertEqual(self.post(f"/api/record/{rid}/check")[0], 409)
@@ -385,7 +384,7 @@ class RecordRouteTests(RecordRouteCase):
         status, _, body = self.post("/api/record/start", {"device": PHONE, "plugin": "AI"})
         self.assertEqual((status, body["code"]), (409, "recording_active"))
         # Another user's recording doesn't log this user's actions.
-        _, _, out = self.post(f"/api/device-action/{PHONE}", {"action": "keyevent", "code": 3})
+        _, _, out = self.post(f"/api/device-action/{PHONE}", {"action": "home"})
         self.assertNotIn("recording", out)
         self.assertEqual(rec.actions, [])
         self.assertNotEqual(TEST_USER, "someone-else")
