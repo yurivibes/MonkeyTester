@@ -28,6 +28,7 @@ class DeviceActionValidationTests(unittest.TestCase):
             ({"action": "keyevent", "code": 3}, {"action": "keyevent", "code": 3}),
             ({"action": "keyevent", "code": 4}, {"action": "keyevent", "code": 4}),
             ({"action": "keyevent", "code": 187}, {"action": "keyevent", "code": 187}),
+            ({"action": "swipe-back", "x1": 5}, {"action": "swipe-back"}),
         ]
         for data, expected in cases:
             self.assertEqual(app.validate_device_action(data), expected, data)
@@ -89,6 +90,19 @@ class DeviceActionRouteTests(ServerCase):
             self.assertTrue(out["ok"])
         self.assertEqual([(d, p) for d, p, _ in self.fake.actions], [(IPHONE, b) for b in bodies])
         self.assertEqual(out["value"], {"skipped": "keyevent 187"})
+
+    def test_swipe_back_becomes_the_runner_edge_swipe(self):
+        status, _, out = self.post(PHONE, {"action": "swipe-back"})
+        self.assertEqual(status, 200, out)
+        # 1080x2388 screen: x=2 at mid-height to 70% of the width, like SYSTEM: SWIPE_BACK.
+        self.assertEqual([(d, p) for d, p, _ in self.fake.actions],
+                         [(PHONE, {"action": "swipe", "x1": 2, "y1": 1194, "x2": 756, "y2": 1194,
+                                   "duration_ms": 300})])
+
+    def test_swipe_back_without_a_screen_size_is_502(self):
+        status, _, out = self.post("UNKNOWN123", {"action": "swipe-back"})
+        self.assertEqual(status, 502, out)
+        self.assertEqual(self.fake.actions, [])
 
     def test_bad_requests_are_refused_before_the_controller(self):
         for device, body in ((PHONE, {"action": "launch", "bundle_id": "com.evil"}),
@@ -154,7 +168,7 @@ class RemoteControlPageTests(ServerCase):
         with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/stream.html", timeout=10) as resp:
             page = resp.read().decode()
         for needle in ("/api/device-action/", "/api/device-screen/", 'id="btn-home"', 'id="btn-back"',
-                       'id="btn-recents"', 'id="text-input"', 'id="btn-screenshot"',
+                       'id="btn-recents"', 'id="btn-swipe-back"', 'id="text-input"', 'id="btn-screenshot"',
                        "pointerdown", "naturalWidth"):
             self.assertIn(needle, page)
 

@@ -311,15 +311,17 @@ class RecordRouteTests(RecordRouteCase):
         sends = [{"action": "tap", "x": 540, "y": 1200},
                  {"action": "text", "text": "a@b.c"},
                  {"action": "swipe", "x1": 500, "y1": 1800, "x2": 510, "y2": 300, "duration_ms": 300},
-                 {"action": "keyevent", "code": 4}]
+                 {"action": "keyevent", "code": 4},
+                 {"action": "swipe-back"}]
         for n, body in enumerate(sends, 1):
             status, _, out = self.post(f"/api/device-action/{PHONE}", body)
             self.assertEqual(status, 200, out)
             self.assertEqual(out["recording"], {"id": rid, "actions": n})
         status, _, out = self.post(f"/api/record/{rid}/check")
-        self.assertEqual((status, out), (200, {"actions": 5}))
-        # Every action still reached the controller unchanged.
-        self.assertEqual([p for _, p, _ in self.fake.actions], sends)
+        self.assertEqual((status, out), (200, {"actions": 6}))
+        # Every action still reached the controller unchanged; Swipe back as the edge swipe.
+        edge = {"action": "swipe", "x1": 2, "y1": 1194, "x2": 756, "y2": 1194, "duration_ms": 300}
+        self.assertEqual([p for _, p, _ in self.fake.actions], sends[:-1] + [edge])
         # Frames: tap, text, check (swipe/keys need none).
         self.assertEqual(self.fake.frames, [PHONE] * 3)
         # A 3.2 s pause before the swipe.
@@ -332,7 +334,7 @@ class RecordRouteTests(RecordRouteCase):
         self.assertEqual(status, 200, out)
         self.assertEqual(out["steps"], 'MYAI: CLICK Login button\nMYAI: INPUT Email field "a@b.c"\n'
                                        "SYSTEM: WAIT 3\nSWIPE: up\nIF ANDROID: SYSTEM: BACK\n"
-                                       "MYAI: VERIFY Login screen with an Email field\n")
+                                       "SYSTEM: SWIPE_BACK\nMYAI: VERIFY Login screen with an Email field\n")
         self.assertEqual(out["warnings"], [])
         self.assertEqual(len(FakeAiPlugin.chats), 3)  # tap, text, check
         self.assertEqual(FakeAiPlugin.refused, 0)

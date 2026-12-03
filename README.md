@@ -204,10 +204,11 @@ To run the tests, see [Install → Verify](#verify).
 - **Devices page (`/stream.html`, "Devices" in the sidebar):** pick a device to watch and
   drive it from the browser. Click or tap = tap, drag = swipe (duration follows the drag,
   100–2000 ms), hold still for 0.5 s = long-press (duration ≈ hold time). Home/Back/Recents
-  buttons (Back and Recents are Android only), a text box that types into the focused field,
+  buttons (Back and Recents are Android only), a Swipe back button (the edge swipe of
+  `SYSTEM: SWIPE_BACK`, both platforms), a text box that types into the focused field,
   and a Screenshot button that downloads `<device>-<timestamp>.png`. Every input goes through
-  `POST /api/device-action/<id>`, which only forwards tap, swipe, long-press, text and
-  keyevent 3/4/187 to the controller. The page shows the controller's MJPEG stream (iOS too,
+  `POST /api/device-action/<id>`, which only forwards tap, swipe, long-press, text,
+  keyevent 3/4/187 and swipe-back (sent as the edge swipe) to the controller. The page shows the controller's MJPEG stream (iOS too,
   once the controller streams it) and falls back to polling screenshots when there is none.
 - **Apps (Devices page):** **Upload app** sends an `.apk` (Android) or `.ipa` (iOS) to the
   viewer, which installs it on the selected device through the controller and launches it.

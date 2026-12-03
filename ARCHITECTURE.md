@@ -168,7 +168,8 @@ picture, else by `naturalWidth`/`naturalHeight`. Pointer events: < 10 CSS px of 
 < 500 ms is a tap, < 10 px held ≥ 500 ms is a long-press (`duration_ms` = hold, 500–5000),
 anything else a swipe (`duration_ms` = drag time, 100–2000). Inputs POST to
 `/api/device-action/{id}`; `app.validate_device_action` allowlists tap, swipe, long-press, text
-(≤ 500 chars) and keyevent 3/4/187, bounds every int, drops unknown keys, and
+(≤ 500 chars), keyevent 3/4/187 and swipe-back (turned into the edge swipe by
+`swipe_back_payload` from the controller's screen size), bounds every int, drops unknown keys, and
 `post_device_action` relays to the controller's `POST /devices/{id}/actions` with the controller
 token. Controller errors come back as `{error, code, controller_status}` (400/404/409 kept,
 everything else 502). The route sits behind the same session + same-origin (CSRF) gate as every

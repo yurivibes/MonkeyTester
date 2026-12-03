@@ -15,6 +15,7 @@ log into step lines in ONE batch:
     long-press -> <PREFIX>: <cmd for long_press> <description> when the AI
                   plugin advertises one, else a `#` comment
     swipe      -> SWIPE: up|down|left|right (built in, no AI)
+    swipe-back -> SYSTEM: SWIPE_BACK (the Swipe back button, built in, no AI)
     keyevent   -> SYSTEM: HOME for key 3, IF ANDROID: SYSTEM: BACK|RECENTS for
                   key 4/187 (built in, no AI; BACK/RECENTS are Android only);
                   any other key code -> `# key N (no step for this yet)` comment
@@ -283,6 +284,8 @@ def build_steps(actions, prefix, commands, describe):
         kind, p = a["kind"], a["payload"]
         if kind == "swipe":
             lines.append(f"SWIPE: {swipe_direction(p)}")
+        elif kind == "swipe-back":
+            lines.append("SYSTEM: SWIPE_BACK")
         elif kind == "keyevent" and p.get("code") in KEY_NAMES:
             action = KEY_NAMES[p["code"]].upper()
             # BACK/RECENTS are Android only: the runner refuses them outside IF ANDROID:

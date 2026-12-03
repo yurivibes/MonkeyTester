@@ -286,7 +286,14 @@ DEVICE_ACTION_INT_KEYS = {
     "long-press": ({"x": _COORD, "y": _COORD}, {"duration_ms": _DURATION}),
     "keyevent": ({"code": (min(DEVICE_ACTION_KEYCODES), max(DEVICE_ACTION_KEYCODES))}, {}),
     "text": ({}, {}),
+    "swipe-back": ({}, {}),  # SYSTEM: SWIPE_BACK edge swipe, built by swipe_back_payload
 }
+
+# The edge swipe of the runner's SYSTEM: SWIPE_BACK (controller_client.swipe_back):
+# from SWIPE_BACK_START_X px at mid-height to SWIPE_BACK_END_FRACTION of the width.
+SWIPE_BACK_START_X = 2
+SWIPE_BACK_END_FRACTION = 0.7
+SWIPE_BACK_DURATION_MS = 300
 
 
 def validate_device_action(data):
@@ -337,6 +344,19 @@ def fetch_device_screen(device_id):
     if isinstance(body.get("scale"), (int, float)) and not isinstance(body.get("scale"), bool):
         out["scale"] = body["scale"]
     return out, None
+
+
+def swipe_back_payload(device_id):
+    """The controller `swipe` payload for a remote-control "swipe-back": the
+    same edge swipe as the runner's SYSTEM: SWIPE_BACK, sized from the
+    controller's screen. Returns (payload, error)."""
+    screen, error = fetch_device_screen(device_id)
+    if error:
+        return None, error
+    w, h = screen["width"], screen["height"]
+    return {"action": "swipe", "x1": SWIPE_BACK_START_X, "y1": h // 2,
+            "x2": int(w * SWIPE_BACK_END_FRACTION), "y2": h // 2,
+            "duration_ms": SWIPE_BACK_DURATION_MS}, None
 
 
 def post_device_action(device_id, payload):
@@ -4593,6 +4613,12 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
         except ValueError as e:
             self.send_json_status(400, {"error": str(e)})
             return
+        kind = payload["action"]
+        if kind == "swipe-back":
+            payload, error = swipe_back_payload(device_id)
+            if error:
+                self.send_json_status(502, {"error": error})
+                return
         user = (self.auth_user or {}).get("username")
         rec = recorder.active(user, device_id) if user else None
         if rec is None:
@@ -4609,11 +4635,10 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
             self.send_json_status(e.status, e.body())
             return
         frame = None
-        if payload["action"] in ("tap", "text", "long-press"):
+        if kind in ("tap", "text", "long-press"):
             frame, _err = fetch_device_frame(device_id)
         status, body = post_device_action(device_id, payload)
         if status == 200:
-            kind = payload["action"]
             try:
                 count = recorder.append(rec, kind, payload, t_start, time.monotonic(), frame)
                 body = {**body, "recording": {"id": rec.id, "actions": count}}
