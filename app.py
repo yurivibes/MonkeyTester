@@ -275,7 +275,6 @@ DEVICE_ID_RE = re.compile(r"[0-9A-Za-z][0-9A-Za-z:._-]{3,}")
 DEVICE_ACTION_MAX_COORD = 20000
 DEVICE_ACTION_MAX_DURATION_MS = 10000
 DEVICE_ACTION_MAX_TEXT = 500
-DEVICE_ACTION_KEYCODES = (3, 4, 187)  # Home, Back, Recents
 _COORD = (0, DEVICE_ACTION_MAX_COORD)
 _DURATION = (1, DEVICE_ACTION_MAX_DURATION_MS)
 # action -> ({required int key: (min, max)}, {optional int key: (min, max)})
@@ -284,16 +283,14 @@ DEVICE_ACTION_INT_KEYS = {
     "swipe": ({"x1": _COORD, "y1": _COORD, "x2": _COORD, "y2": _COORD},
               {"duration_ms": _DURATION}),
     "long-press": ({"x": _COORD, "y": _COORD}, {"duration_ms": _DURATION}),
-    "keyevent": ({"code": (min(DEVICE_ACTION_KEYCODES), max(DEVICE_ACTION_KEYCODES))}, {}),
     "text": ({}, {}),
-    "swipe-back": ({}, {}),  # SYSTEM: SWIPE_BACK edge swipe, built by swipe_back_payload
+    # The Mobile Controller's system actions (the runner's MOBILE: steps); the
+    # controller does them per platform and refuses back/recents on iOS.
+    "home": ({}, {}),
+    "back": ({}, {}),
+    "recents": ({}, {}),
+    "swipe-back": ({}, {}),
 }
-
-# The edge swipe of the runner's SYSTEM: SWIPE_BACK (controller_client.swipe_back):
-# from SWIPE_BACK_START_X px at mid-height to SWIPE_BACK_END_FRACTION of the width.
-SWIPE_BACK_START_X = 2
-SWIPE_BACK_END_FRACTION = 0.7
-SWIPE_BACK_DURATION_MS = 300
 
 
 def validate_device_action(data):
@@ -315,8 +312,6 @@ def validate_device_action(data):
         if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
             raise ValueError(f"{key} must be an integer from {low} to {high}")
         payload[key] = value
-    if action == "keyevent" and payload["code"] not in DEVICE_ACTION_KEYCODES:
-        raise ValueError("code must be one of " + ", ".join(map(str, DEVICE_ACTION_KEYCODES)))
     if action == "text":
         text = data.get("text")
         if not isinstance(text, str) or not text:
@@ -344,19 +339,6 @@ def fetch_device_screen(device_id):
     if isinstance(body.get("scale"), (int, float)) and not isinstance(body.get("scale"), bool):
         out["scale"] = body["scale"]
     return out, None
-
-
-def swipe_back_payload(device_id):
-    """The controller `swipe` payload for a remote-control "swipe-back": the
-    same edge swipe as the runner's SYSTEM: SWIPE_BACK, sized from the
-    controller's screen. Returns (payload, error)."""
-    screen, error = fetch_device_screen(device_id)
-    if error:
-        return None, error
-    w, h = screen["width"], screen["height"]
-    return {"action": "swipe", "x1": SWIPE_BACK_START_X, "y1": h // 2,
-            "x2": int(w * SWIPE_BACK_END_FRACTION), "y2": h // 2,
-            "duration_ms": SWIPE_BACK_DURATION_MS}, None
 
 
 def post_device_action(device_id, payload):
@@ -4563,7 +4545,7 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
         elif parsed.path == "/api/press-event":
             self.handle_press_event()
         elif parsed.path.startswith("/api/device-action/"):
-            # stream.html remote control: tap/swipe/long-press/text/keyevent.
+            # stream.html remote control: tap/swipe/long-press/text/home/back/recents/swipe-back.
             self.handle_device_action(unquote(parsed.path[len("/api/device-action/"):]))
         elif parsed.path.startswith("/api/record/"):
             # Devices page → Record test: start, check, stop, Open PR.
@@ -4614,11 +4596,6 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
             self.send_json_status(400, {"error": str(e)})
             return
         kind = payload["action"]
-        if kind == "swipe-back":
-            payload, error = swipe_back_payload(device_id)
-            if error:
-                self.send_json_status(502, {"error": error})
-                return
         user = (self.auth_user or {}).get("username")
         rec = recorder.active(user, device_id) if user else None
         if rec is None:

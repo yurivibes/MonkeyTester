@@ -25,9 +25,9 @@ class DeviceActionValidationTests(unittest.TestCase):
             ({"action": "long-press", "x": 5, "y": 6, "duration_ms": 800},
              {"action": "long-press", "x": 5, "y": 6, "duration_ms": 800}),
             ({"action": "text", "text": "hello", "x": 1}, {"action": "text", "text": "hello"}),
-            ({"action": "keyevent", "code": 3}, {"action": "keyevent", "code": 3}),
-            ({"action": "keyevent", "code": 4}, {"action": "keyevent", "code": 4}),
-            ({"action": "keyevent", "code": 187}, {"action": "keyevent", "code": 187}),
+            ({"action": "home", "code": 3}, {"action": "home"}),
+            ({"action": "back"}, {"action": "back"}),
+            ({"action": "recents"}, {"action": "recents"}),
             ({"action": "swipe-back", "x1": 5}, {"action": "swipe-back"}),
         ]
         for data, expected in cases:
@@ -45,8 +45,8 @@ class DeviceActionValidationTests(unittest.TestCase):
             {"action": "swipe", "x1": 0, "y1": 0, "x2": 1, "y2": 1, "duration_ms": 0},
             {"action": "long-press", "x": 1, "y": 1,
              "duration_ms": app.DEVICE_ACTION_MAX_DURATION_MS + 1},
-            {"action": "keyevent", "code": 66}, {"action": "keyevent", "code": 26},
-            {"action": "keyevent", "code": "3"}, {"action": "keyevent"},
+            {"action": "keyevent", "code": 3}, {"action": "keyevent", "code": 26},
+            {"action": "SWIPE_BACK"}, {"action": "Home"},
             {"action": "text"}, {"action": "text", "text": ""}, {"action": "text", "text": 5},
             {"action": "text", "text": "a" * (app.DEVICE_ACTION_MAX_TEXT + 1)},
         ]
@@ -82,31 +82,26 @@ class DeviceActionRouteTests(ServerCase):
         bodies = [{"action": "swipe", "x1": 10, "y1": 900, "x2": 10, "y2": 100, "duration_ms": 400},
                   {"action": "long-press", "x": 300, "y": 300, "duration_ms": 900},
                   {"action": "text", "text": "héllo wörld"},
-                  {"action": "keyevent", "code": 187}]
-        self.fake.action_reply = (200, {"ok": True, "value": {"skipped": "keyevent 187"}})
+                  {"action": "home"}, {"action": "back"}, {"action": "recents"},
+                  {"action": "swipe-back"}]
+        self.fake.action_reply = (200, {"ok": True, "value": {"skipped": "x"}})
         for body in bodies:
             status, _, out = self.post(IPHONE, body)
             self.assertEqual(status, 200, body)
             self.assertTrue(out["ok"])
         self.assertEqual([(d, p) for d, p, _ in self.fake.actions], [(IPHONE, b) for b in bodies])
-        self.assertEqual(out["value"], {"skipped": "keyevent 187"})
+        self.assertEqual(out["value"], {"skipped": "x"})
 
-    def test_swipe_back_becomes_the_runner_edge_swipe(self):
-        status, _, out = self.post(PHONE, {"action": "swipe-back"})
-        self.assertEqual(status, 200, out)
-        # 1080x2388 screen: x=2 at mid-height to 70% of the width, like SYSTEM: SWIPE_BACK.
-        self.assertEqual([(d, p) for d, p, _ in self.fake.actions],
-                         [(PHONE, {"action": "swipe", "x1": 2, "y1": 1194, "x2": 756, "y2": 1194,
-                                   "duration_ms": 300})])
-
-    def test_swipe_back_without_a_screen_size_is_502(self):
-        status, _, out = self.post("UNKNOWN123", {"action": "swipe-back"})
-        self.assertEqual(status, 502, out)
-        self.assertEqual(self.fake.actions, [])
+    def test_ios_refusal_of_back_comes_back_as_400(self):
+        self.fake.action_reply = (400, {"error": {"code": "unsupported_platform",
+                                                  "message": "back is Android only"}})
+        status, _, out = self.post(IPHONE, {"action": "back"})
+        self.assertEqual(status, 400, out)
+        self.assertIn("Android only", str(out))
 
     def test_bad_requests_are_refused_before_the_controller(self):
         for device, body in ((PHONE, {"action": "launch", "bundle_id": "com.evil"}),
-                             (PHONE, {"action": "keyevent", "code": 26}),
+                             (PHONE, {"action": "keyevent", "code": 3}),
                              (PHONE, {"action": "tap", "x": 99999, "y": 1}),
                              (PHONE, {"action": "text", "text": "x" * 501}),
                              ("ab", {"action": "tap", "x": 1, "y": 1}),

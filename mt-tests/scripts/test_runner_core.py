@@ -1365,15 +1365,20 @@ def _removed_wait_step_error(args, line_num):
     return f"WAIT: at line {line_num} moved to SYSTEM: WAIT <seconds> (write SYSTEM: WAIT {n})"
 
 
-SYSTEM_ACTIONS = ("HOME", "BACK", "SWIPE_BACK", "RECENTS", "WAIT")
-# Android key codes the SYSTEM: key actions press through controller.keyevent.
-SYSTEM_KEYCODES = {"HOME": 3, "BACK": 4, "RECENTS": 187}
-# Android-only SYSTEM actions. The iPhone has no back button, and WDA cannot
-# double-press Home fast enough to open the App Switcher (each press blocks
-# ~0.5 s). A test must say so: the step goes under `IF ANDROID:` (prefix or
-# block) unless every DEVICE line of the case is android; otherwise it is a
-# parse error (see _android_only_system_error).
-SYSTEM_ANDROID_ONLY = ("BACK", "RECENTS")
+# `MOBILE: <action>` steps run on the Mobile Controller (its home / back /
+# recents / swipe-back actions); `SYSTEM:` keeps only WAIT.
+MOBILE_ACTIONS = ("HOME", "BACK", "RECENTS", "SWIPE_BACK")
+# Android-only MOBILE actions. The iPhone has no back button, and WDA cannot
+# double-press Home fast enough to open the App Switcher (the controller
+# refuses both on iOS). A test must say so: the step goes under `IF ANDROID:`
+# (prefix or block) unless every DEVICE line of the case is android;
+# otherwise it is a parse error (see _android_only_mobile_error).
+MOBILE_ANDROID_ONLY = ("BACK", "RECENTS")
+
+
+def mobile_controller_action(action):
+    """The Mobile Controller action name of a MOBILE: action (SWIPE_BACK -> swipe-back)."""
+    return action.lower().replace("_", "-")
 
 
 def case_is_android_only(device_values):
@@ -1382,55 +1387,74 @@ def case_is_android_only(device_values):
     return bool(reqs) and not error and all(r["platform"] == "android" for r in reqs)
 
 
-def _android_only_system_error(step, android_only):
-    """The parse error for a `SYSTEM: BACK|RECENTS` step that could run on iOS,
+def _android_only_mobile_error(step, android_only):
+    """The parse error for a `MOBILE: BACK|RECENTS` step that could run on iOS,
     else None. Under `IF ANDROID:` it is fine; in a case whose DEVICE lines are
     all android it needs no IF; under `IF IOS:` or unguarded it is an error."""
-    action = step.get('system')
-    if step.get('command') != "SYSTEM" or action not in SYSTEM_ANDROID_ONLY:
+    action = step.get('mobile')
+    if step.get('command') != "MOBILE" or action not in MOBILE_ANDROID_ONLY:
         return None
     platform = step.get('platform')
     if platform == "android" or (platform is None and android_only):
         return None
     where = "it can't run under IF IOS:" if platform == "ios" else (
         "put it under IF ANDROID: (or make every DEVICE line in INSTRUCTION.txt android)")
-    return f"SYSTEM: {action} at line {step['line']} is Android only; {where}"
+    return f"MOBILE: {action} at line {step['line']} is Android only; {where}"
+
+
+def _parse_mobile_step(step, args, line_num):
+    """Fill in a `MOBILE: <action>` step: HOME, BACK, RECENTS or SWIPE_BACK, no
+    arguments. The action is matched case-insensitively and stored upper-case
+    in step['mobile'] and step['args']. A bad line gets step['error'] instead
+    (it fails when executed)."""
+    parts = args.split()
+    if not parts:
+        step['error'] = (f"MOBILE: at line {line_num} needs an action: HOME, BACK, "
+                         f"RECENTS or SWIPE_BACK")
+        return
+    action, rest = parts[0].upper(), parts[1:]
+    if action not in MOBILE_ACTIONS:
+        step['error'] = (f"MOBILE: {parts[0]} at line {line_num} is not a mobile action; "
+                         f"use HOME, BACK, RECENTS or SWIPE_BACK")
+        return
+    if rest:
+        step['error'] = f"MOBILE: {action} at line {line_num} takes no arguments"
+        return
+    step['args'] = step['mobile'] = action
 
 
 def _parse_system_step(step, args, line_num):
-    """Fill in a `SYSTEM: <action>` step: HOME, BACK, SWIPE_BACK, RECENTS (no arguments)
-    or WAIT <seconds> (a finite number >= 0, float allowed). The action is
-    matched case-insensitively and stored upper-case in step['system'] (and
-    step['seconds'] for WAIT; step['args'] becomes the normalised text). A
-    bad line gets step['error'] instead (it fails when executed)."""
+    """Fill in a `SYSTEM: WAIT <seconds>` step (a finite number >= 0, float
+    allowed; WAIT is matched case-insensitively): step['system'] = "WAIT",
+    step['seconds'] and the normalised step['args']. HOME/BACK/RECENTS/
+    SWIPE_BACK moved to `MOBILE:` and are a parse error naming the
+    replacement; any other bad line gets step['error'] too (it fails when
+    executed)."""
     parts = args.split()
     if not parts:
-        step['error'] = (f"SYSTEM: at line {line_num} needs an action: HOME, BACK, "
-                         f"SWIPE_BACK, RECENTS or WAIT <seconds>")
+        step['error'] = f"SYSTEM: at line {line_num} needs an action: WAIT <seconds>"
         return
     action, rest = parts[0].upper(), parts[1:]
-    if action not in SYSTEM_ACTIONS:
+    if action in MOBILE_ACTIONS:
+        step['error'] = (f"SYSTEM: {action} at line {line_num} moved to MOBILE: {action} "
+                         f"(write MOBILE: {action})")
+        return
+    if action != "WAIT":
         step['error'] = (f"SYSTEM: {parts[0]} at line {line_num} is not a system action; "
-                         f"use HOME, BACK, SWIPE_BACK, RECENTS or WAIT <seconds>")
+                         f"use WAIT <seconds>")
         return
-    if action == "WAIT":
-        seconds = None
-        if len(rest) == 1:
-            try:
-                seconds = float(rest[0])
-            except ValueError:
-                seconds = None
-        if seconds is None or not math.isfinite(seconds) or seconds < 0:
-            step['error'] = (f"SYSTEM: WAIT at line {line_num} needs a number of seconds "
-                             f"(e.g. SYSTEM: WAIT 2)")
-            return
-        step['seconds'] = seconds
-        step['args'] = f"WAIT {rest[0]}"
-    elif rest:
-        step['error'] = f"SYSTEM: {action} at line {line_num} takes no arguments"
+    seconds = None
+    if len(rest) == 1:
+        try:
+            seconds = float(rest[0])
+        except ValueError:
+            seconds = None
+    if seconds is None or not math.isfinite(seconds) or seconds < 0:
+        step['error'] = (f"SYSTEM: WAIT at line {line_num} needs a number of seconds "
+                         f"(e.g. SYSTEM: WAIT 2)")
         return
-    else:
-        step['args'] = action
+    step['seconds'] = seconds
+    step['args'] = f"WAIT {rest[0]}"
     step['system'] = action
 
 
@@ -1452,12 +1476,14 @@ def parse_steps(lines, test_dir=None, android_only=None):
     `ASSERT_LAYOUT:` lines (replacement `DIFF: SNAPSHOT <args>`) and bare
     `WAIT: <n>` lines (replacement `SYSTEM: WAIT <n>`).
 
-    `SYSTEM: HOME|BACK|SWIPE_BACK|RECENTS|WAIT <seconds>` is the built-in system step
-    (see _parse_system_step / _run_system_step); a bad action or argument is
-    a parse error. BACK and RECENTS are Android only: they must sit under
-    `IF ANDROID:` unless `android_only` (every DEVICE line of the case is
-    android; when None it is read from test_dir's INSTRUCTION.txt), else they
-    are a parse error (_android_only_system_error).
+    `SYSTEM: WAIT <seconds>` is the built-in pause (_parse_system_step) and
+    `MOBILE: HOME|BACK|RECENTS|SWIPE_BACK` runs the Mobile Controller's
+    action (_parse_mobile_step / _run_mobile_step); a bad action or argument
+    is a parse error, and so is `SYSTEM: HOME` etc. (moved to MOBILE:). BACK
+    and RECENTS are Android only: they must sit under `IF ANDROID:` unless
+    `android_only` (every DEVICE line of the case is android; when None it is
+    read from test_dir's INSTRUCTION.txt), else they are a parse error
+    (_android_only_mobile_error).
 
     Blank and `#` lines are skipped. A plugin step whose next non-blank line is
     indented deeper than the step carries an inline block: the lines up to a
@@ -1552,15 +1578,17 @@ def parse_steps(lines, test_dir=None, android_only=None):
             step['error'] = _removed_wait_step_error(args, line_num)
         elif cmd == "SYSTEM":
             _parse_system_step(step, args, line_num)
+        elif cmd == "MOBILE":
+            _parse_mobile_step(step, args, line_num)
         if block_platform and platform and platform != block_platform:
             step['error'] = (f"Line {line_num} is for {platform.upper()} but sits inside the "
                              f"IF {block_platform.upper()}: block opened at line {block_line}")
         elif platform or block_platform:
             step['platform'] = platform or block_platform
         if not step.get('error'):
-            system_error = _android_only_system_error(step, android_only)
-            if system_error:
-                step['error'] = system_error
+            mobile_error = _android_only_mobile_error(step, android_only)
+            if mobile_error:
+                step['error'] = mobile_error
                 step.pop('platform', None)  # fails on every device, like other parse errors
         if plugin and test_dir and "@file:" in args:
             resolved_args, file_ref_error = _resolve_script_file_refs(args, test_dir, line_num)
@@ -2057,35 +2085,36 @@ def _record_result_detail(result):
 
 
 def _run_system_step(step):
-    """Run a parsed `SYSTEM:` step (see _parse_system_step). HOME/BACK/RECENTS
-    press Android key codes 3/4/187 through controller.press_key (the
-    controller maps HOME to the Home button on iOS). BACK and RECENTS only
-    parse under IF ANDROID: or in an android-only case, so they never reach an
-    iPhone; a controller that answers a press with {skipped} fails the step.
-    SWIPE_BACK is an edge swipe (controller.swipe_back) on both platforms.
-    WAIT sleeps step['seconds']."""
-    action = step.get('system')
+    """Run a parsed `SYSTEM: WAIT <seconds>` step: sleep step['seconds']."""
+    seconds = step['seconds']
     print(f"  [{_ts()}] -> SYSTEM {step['args']}")
-    if action == "WAIT":
-        seconds = step['seconds']
-        time.sleep(seconds)
-        print(f"  [{_ts()}] -> SYSTEM WAIT complete ({seconds:g}s)")
-        return True
-    if action == "SWIPE_BACK":
-        if not controller.swipe_back():
-            print(f"  [{_ts()}] -> ERROR: SYSTEM SWIPE_BACK failed")
-            return False
-        time.sleep(1)  # let the back transition finish, like SWIPE
-        print(f"  [{_ts()}] -> SYSTEM SWIPE_BACK complete")
-        return True
-    ok, skipped = controller.press_key(SYSTEM_KEYCODES[action])
+    time.sleep(seconds)
+    print(f"  [{_ts()}] -> SYSTEM WAIT complete ({seconds:g}s)")
+    return True
+
+
+def _run_mobile_step(step):
+    """Run a parsed `MOBILE:` step (see _parse_mobile_step) as the Mobile
+    Controller's home / back / recents / swipe-back action; the controller
+    decides how each platform does it. BACK and RECENTS only parse under
+    IF ANDROID: or in an android-only case, so they never reach an iPhone.
+    A controller without the action (400 unknown_action) fails the step with
+    a message naming the update; SWIPE_BACK waits 1 s for the transition."""
+    action = step['mobile']
+    name = mobile_controller_action(action)
+    print(f"  [{_ts()}] -> MOBILE {action}")
+    ok, body = controller.mobile_action(name)
     if not ok:
-        print(f"  [{_ts()}] -> ERROR: SYSTEM {action} failed")
+        error = body.get("error") if isinstance(body, dict) else None
+        if isinstance(error, dict) and error.get("code") == "unknown_action":
+            print(f"  [{_ts()}] -> ERROR: MOBILE: {action} needs a Mobile Controller with the "
+                  f"'{name}' action (update MonkeyTester-Plugin-Mobile-Controller)")
+        else:
+            print(f"  [{_ts()}] -> ERROR: MOBILE {action} failed")
         return False
-    if skipped:
-        print(f"  [{_ts()}] -> ERROR: SYSTEM {action}: controller skipped it ({skipped})")
-        return False
-    print(f"  [{_ts()}] -> SYSTEM {action} complete")
+    if action == "SWIPE_BACK":
+        time.sleep(1)  # let the back transition finish, like SWIPE
+    print(f"  [{_ts()}] -> MOBILE {action} complete")
     return True
 
 
@@ -2287,6 +2316,9 @@ def execute_step(step):
 
     elif cmd == "SYSTEM":
         return _run_system_step(step)
+
+    elif cmd == "MOBILE":
+        return _run_mobile_step(step)
 
     elif cmd == "SCRIPT":
         # Run a shell command on this host. Device tools such as adb are not here;

@@ -396,7 +396,7 @@ LOOSE_PLUGIN_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 # refuses to register or rename a plugin to one (400 reserved_name).
 RESERVED_STEP_NAMES = frozenset({
     "SCREENSHOT", "SAVE_SCREENSHOT", "START_RECORDING", "STOP_RECORDING", "VERIFY",
-    "CLICK", "INPUT", "SWIPE", "WAIT", "SYSTEM", "SCRIPT", "UNINSTALL", "INSTALL", "DIAGNOSE",
+    "CLICK", "INPUT", "SWIPE", "WAIT", "SYSTEM", "MOBILE", "SCRIPT", "UNINSTALL", "INSTALL", "DIAGNOSE",
     "PLUGIN", "SNAPSHOT", "ASSERT_LAYOUT", "MOTION", "LAUNCH",
     "IF", "END",
     "MODE", "CLEAR_DATA", "REINSTALL_APP", "DEVICE",
