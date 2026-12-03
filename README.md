@@ -520,7 +520,9 @@ Setup:
   then `END IF` (or `END IF IOS`). Blocks don't nest, and a missing or
   mismatched `END IF` fails the test.
 - System steps are built in: `SYSTEM: HOME` (leave the app), `SYSTEM: BACK`
-  (Android back button), `SYSTEM: RECENTS` (app switcher) and
+  (Android back button), `SYSTEM: SWIPE_BACK` (edge swipe from the left,
+  the back gesture on iOS and on Android gesture navigation; runs on both
+  platforms), `SYSTEM: RECENTS` (app switcher) and
   `SYSTEM: WAIT <seconds>` (`SYSTEM: WAIT 2.5`). BACK and RECENTS are Android
   only: write them under `IF ANDROID:` (`IF ANDROID: SYSTEM: BACK` or an
   `IF ANDROID:` block). In a case whose DEVICE lines are all android the

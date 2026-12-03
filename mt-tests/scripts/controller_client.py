@@ -323,6 +323,14 @@ def swipe(start_x, start_y, end_x, end_y, duration_ms=300):
     return ok
 
 
+def swipe_back():
+    """Edge swipe back: from the left edge (2 px in) to 70% of the width at
+    mid-height. Android with gesture navigation and iOS navigation stacks treat
+    it as Back (Android 3-button navigation ignores it)."""
+    w, h = get_screen_size()
+    return swipe(2, h // 2, int(w * 0.7), h // 2, duration_ms=300)
+
+
 def swipe_up(amount=0.3):
     w, h = get_screen_size()
     return swipe(w // 2, int(h * (1 - amount)), w // 2, int(h * amount))

@@ -1,6 +1,6 @@
 """Platform-only steps: `IF IOS: <step>` / `IF ANDROID: <step>` run on that platform
 and are SKIPPED (not failed) on the other one. Also the built-in
-`SYSTEM: HOME|BACK|RECENTS|WAIT <seconds>` step (BACK and RECENTS are Android only:
+`SYSTEM: HOME|BACK|SWIPE_BACK|RECENTS|WAIT <seconds>` step (BACK and RECENTS are Android only:
 under IF ANDROID: or in a case whose DEVICE lines are all android)."""
 import os
 import sys
@@ -148,17 +148,17 @@ class SystemParseTests(unittest.TestCase):
         self.assertEqual((step["system"], step["seconds"], step["args"]), ("WAIT", 1.5, "WAIT 1.5"))
 
     def test_missing_action(self):
-        self.assertParseError("SYSTEM:", "SYSTEM: at line 1 needs an action: HOME, BACK, RECENTS "
-                                         "or WAIT <seconds>")
-        self.assertParseError("SYSTEM:   ", "SYSTEM: at line 1 needs an action: HOME, BACK, RECENTS "
-                                            "or WAIT <seconds>")
+        self.assertParseError("SYSTEM:", "SYSTEM: at line 1 needs an action: HOME, BACK, SWIPE_BACK, "
+                                         "RECENTS or WAIT <seconds>")
+        self.assertParseError("SYSTEM:   ", "SYSTEM: at line 1 needs an action: HOME, BACK, SWIPE_BACK, "
+                                            "RECENTS or WAIT <seconds>")
 
     def test_unknown_action(self):
         self.assertParseError("SYSTEM: LOCK", "SYSTEM: LOCK at line 1 is not a system action; "
-                                              "use HOME, BACK, RECENTS or WAIT <seconds>")
+                                              "use HOME, BACK, SWIPE_BACK, RECENTS or WAIT <seconds>")
 
     def test_key_actions_take_no_arguments(self):
-        for action in ("HOME", "BACK", "RECENTS"):
+        for action in ("HOME", "BACK", "SWIPE_BACK", "RECENTS"):
             self.assertParseError(f"SYSTEM: {action} now",
                                   f"SYSTEM: {action} at line 1 takes no arguments")
         self.assertParseError("SYSTEM: home twice", "SYSTEM: HOME at line 1 takes no arguments")
@@ -243,6 +243,25 @@ class SystemExecuteTests(unittest.TestCase):
             ok = core.execute_step(step)
         log = "\n".join(" ".join(str(a) for a in c.args) for c in out.call_args_list)
         return ok, action, sleep, log
+
+    def test_swipe_back_is_an_edge_swipe_on_both_platforms(self):
+        step = core.parse_steps(["system: swipe_back"])[0]
+        self.assertEqual((step["system"], step["args"]), ("SWIPE_BACK", "SWIPE_BACK"))
+        self.assertNotIn("error", step)  # both platforms: no IF needed
+        for platform in ("android", "ios"):
+            with patch.dict(os.environ, {"DEVICE_PLATFORM": platform}), \
+                 patch.object(core.controller, "get_screen_size", return_value=(1080, 2388)), \
+                 patch.object(core.controller, "_action", return_value=True) as action, \
+                 patch.object(core.time, "sleep"), patch("builtins.print") as out:
+                self.assertTrue(core.execute_step(step))
+            action.assert_called_once_with("swipe", x1=2, y1=1194, x2=756, y2=1194,
+                                           duration_ms=300, timeout=90)
+            log = "\n".join(" ".join(str(a) for a in c.args) for c in out.call_args_list)
+            self.assertIn("-> SYSTEM SWIPE_BACK complete", log)
+        with patch.object(core.controller, "get_screen_size", return_value=(1080, 2388)), \
+             patch.object(core.controller, "_action", return_value=False), \
+             patch.object(core.time, "sleep"), patch("builtins.print"):
+            self.assertFalse(core.execute_step(step))
 
     def test_android_keys(self):
         for action, code in (("HOME", 3), ("BACK", 4), ("RECENTS", 187)):

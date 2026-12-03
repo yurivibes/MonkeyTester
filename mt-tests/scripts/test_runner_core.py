@@ -1365,7 +1365,7 @@ def _removed_wait_step_error(args, line_num):
     return f"WAIT: at line {line_num} moved to SYSTEM: WAIT <seconds> (write SYSTEM: WAIT {n})"
 
 
-SYSTEM_ACTIONS = ("HOME", "BACK", "RECENTS", "WAIT")
+SYSTEM_ACTIONS = ("HOME", "BACK", "SWIPE_BACK", "RECENTS", "WAIT")
 # Android key codes the SYSTEM: key actions press through controller.keyevent.
 SYSTEM_KEYCODES = {"HOME": 3, "BACK": 4, "RECENTS": 187}
 # Android-only SYSTEM actions. The iPhone has no back button, and WDA cannot
@@ -1398,7 +1398,7 @@ def _android_only_system_error(step, android_only):
 
 
 def _parse_system_step(step, args, line_num):
-    """Fill in a `SYSTEM: <action>` step: HOME, BACK, RECENTS (no arguments)
+    """Fill in a `SYSTEM: <action>` step: HOME, BACK, SWIPE_BACK, RECENTS (no arguments)
     or WAIT <seconds> (a finite number >= 0, float allowed). The action is
     matched case-insensitively and stored upper-case in step['system'] (and
     step['seconds'] for WAIT; step['args'] becomes the normalised text). A
@@ -1406,12 +1406,12 @@ def _parse_system_step(step, args, line_num):
     parts = args.split()
     if not parts:
         step['error'] = (f"SYSTEM: at line {line_num} needs an action: HOME, BACK, "
-                         f"RECENTS or WAIT <seconds>")
+                         f"SWIPE_BACK, RECENTS or WAIT <seconds>")
         return
     action, rest = parts[0].upper(), parts[1:]
     if action not in SYSTEM_ACTIONS:
         step['error'] = (f"SYSTEM: {parts[0]} at line {line_num} is not a system action; "
-                         f"use HOME, BACK, RECENTS or WAIT <seconds>")
+                         f"use HOME, BACK, SWIPE_BACK, RECENTS or WAIT <seconds>")
         return
     if action == "WAIT":
         seconds = None
@@ -1452,7 +1452,7 @@ def parse_steps(lines, test_dir=None, android_only=None):
     `ASSERT_LAYOUT:` lines (replacement `DIFF: SNAPSHOT <args>`) and bare
     `WAIT: <n>` lines (replacement `SYSTEM: WAIT <n>`).
 
-    `SYSTEM: HOME|BACK|RECENTS|WAIT <seconds>` is the built-in system step
+    `SYSTEM: HOME|BACK|SWIPE_BACK|RECENTS|WAIT <seconds>` is the built-in system step
     (see _parse_system_step / _run_system_step); a bad action or argument is
     a parse error. BACK and RECENTS are Android only: they must sit under
     `IF ANDROID:` unless `android_only` (every DEVICE line of the case is
@@ -2062,6 +2062,7 @@ def _run_system_step(step):
     controller maps HOME to the Home button on iOS). BACK and RECENTS only
     parse under IF ANDROID: or in an android-only case, so they never reach an
     iPhone; a controller that answers a press with {skipped} fails the step.
+    SWIPE_BACK is an edge swipe (controller.swipe_back) on both platforms.
     WAIT sleeps step['seconds']."""
     action = step.get('system')
     print(f"  [{_ts()}] -> SYSTEM {step['args']}")
@@ -2069,6 +2070,13 @@ def _run_system_step(step):
         seconds = step['seconds']
         time.sleep(seconds)
         print(f"  [{_ts()}] -> SYSTEM WAIT complete ({seconds:g}s)")
+        return True
+    if action == "SWIPE_BACK":
+        if not controller.swipe_back():
+            print(f"  [{_ts()}] -> ERROR: SYSTEM SWIPE_BACK failed")
+            return False
+        time.sleep(1)  # let the back transition finish, like SWIPE
+        print(f"  [{_ts()}] -> SYSTEM SWIPE_BACK complete")
         return True
     ok, skipped = controller.press_key(SYSTEM_KEYCODES[action])
     if not ok:
