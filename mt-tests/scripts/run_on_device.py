@@ -325,6 +325,12 @@ def run_ios_devices(args, ios_app_path, ios_bundle_id, test_files,
         # Install the app under test (.ipa or .app, via the Mobile Controller)
         ios_app_version = None
         if ios_app_path:
+            if is_multi:
+                # Progress goes to PROJECT_ROOT, which still points at the last
+                # Android device here: without the switch the install phase
+                # lands in devices/device_N and that device shows "Installing"
+                # for good.
+                core.activate_device_output(f"ios_device_{idx}")
             core.initialize_run_progress(
                 "installing_apk", f"Installing the uploaded app on {udid}")
             controller.uninstall_app(ios_bundle_id)
