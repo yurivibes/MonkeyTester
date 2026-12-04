@@ -187,6 +187,82 @@ device-plugin keys of `plugins` are uppercased in place (service token `plugin:<
 to `plugin:<NEW>`), `visual_plugin` `monkeytester-ai` becomes `AI`, and `MT_PLUGINS`
 names are uppercased when imported. Build plugin rows keep their names.
 
+### `GET /config` / `POST /config {"build_defaults"}` (device-config plugins only)
+
+A plugin whose boards have settings the user changes from the viewer (the
+`ESP32-SERVER` plugin: the server firmware's Wi-Fi and network settings) says so with
+`"device_config": true` in its `GET /config`. Its row on Settings → Plugins then has a
+**Configure** button, and the panel shows a device-config section (build defaults +
+one card per board). Auth like every non-`/health` route.
+
+- `GET /config`:
+  ```json
+  {"device_config": true,
+   "settings": ["wifi_ssid", "wifi_password", "ip", "netmask", "gateway", "dns"],
+   "variants": ["release-test", "release"],
+   "build_defaults": {"wifi_ssid": "MyNet", "password_set": true, "ip": "192.168.125.20",
+                      "netmask": "255.255.255.0", "gateway": "192.168.125.1",
+                      "dns": "192.168.125.9"},
+   "boards": [{"mac": "7c:df:a1:a4:8f:44", "device": "tsserver-a48f44", "chip": "ESP32-C3",
+               "port": "/dev/ttyUSB0", "fake": false,
+               "config": {"wifi_ssid": "…", "ip": "…", "netmask": "…", "gateway": "…", "dns": "…"},
+               "build": {"wifi_ssid": "…", "ip": "…", "netmask": "…", "gateway": "…", "dns": "…"},
+               "board": ["ip"], "password_set": true, "pending_reboot": false,
+               "error": null}]}
+  ```
+  - `settings`: the keys the panel shows, in order. `variants`: the firmware variants
+    `flash` can build (the panel's variant picker; the first is the default).
+  - `build_defaults`: the values the plugin bakes in when it builds firmware. Unset keys
+    are reported with the firmware's own defaults.
+  - `boards`: every board the plugin owns, each read live. A board that doesn't answer,
+    or runs firmware too old for run-time config, has `config`/`build` `null` and
+    `error` `"no_answer"` / `"proto_too_old"` (or `"busy"` while a flash or reset holds
+    the port); the panel shows the error instead of the form. `config` = effective values, `build` = the values it was flashed with,
+    `board` = the keys saved on the board (tagged "set on board"), `pending_reboot` →
+    a "reboot pending" badge.
+  - **No password is ever returned**, only `password_set: true|false`. The viewer also
+    drops any `wifi_password` / `password` key from every reply it relays.
+- `POST /config {"build_defaults": {key: value, …}}`: merges into the saved defaults. A
+  value of `null` unsets the key (back to the firmware default); `wifi_password` absent =
+  unchanged, `""` = open network. A bad value → `400 {"error": "bad_request", "message":
+  "<key>: <why>"}`; any other body → `400 bad_request`. The reply is the new `GET
+  /config` body.
+
+**Board operations go through the normal job API** (`POST /jobs`, then `GET
+/jobs/<id>?wait=`), so a test step and the viewer share one code path. The panel's
+buttons start these jobs (`params` use the same keys as the test steps: strings, and
+bools such as `"reset": true`):
+
+| Button | Job |
+|---|---|
+| Save to board | `{"action": "config", "params": {<changed keys>}}` (the plugin saves them, then reboots the board) |
+| Reset to flashed | `{"action": "config", "params": {"reset": true}}` |
+| Reboot | `{"action": "reboot", "params": {}}` |
+| Build & flash | `{"action": "flash", "params": {<the card's values>, "variant": "…"}, "timeout_ms": 900000}` (no `firmware_dir`: the plugin builds its bundled firmware) |
+
+The password field is blank (= unchanged) and never filled in; a typed password is sent
+as `wifi_password`, and "Clear password" sends `""`.
+
+The viewer relays these and nothing else (admin only, with the plugin's saved pairing
+token):
+
+- `GET /api/config/plugins/<row>/device-config` → plugin `GET /config` (10 s timeout);
+  400 `not_device_config` when it doesn't say `device_config: true`.
+- `POST /api/config/plugins/<row>/device-config` → plugin `POST /config` (the body must
+  be exactly `{"build_defaults": {…}}`).
+- `POST /api/config/plugins/<row>/device-job` `{device, action, params, timeout_ms}` →
+  plugin `POST /jobs` → `{job}`. Only the actions `config`, `reboot` and `flash` pass;
+  anything else, and a `firmware_dir` param, is 400 before the plugin is called.
+- `GET /api/config/plugins/<row>/device-job/<id>` → plugin `GET /jobs/<id>?wait=20`; the
+  panel polls until the job is terminal, shows its result or error, then reloads
+  `GET /config`. A job of another action is not relayed (404).
+
+The plugin's 400/404/409 keep their status (bad value, `unknown_device`,
+`device_busy`); every other failure, a rejected pairing token included, is 502.
+
+The Settings page reads each plugin's `GET /config` on every refresh (15 s while the
+page is open) to find `device_config`, so keep that call cheap or expect it that often.
+
 ### `GET /docs` (optional)
 
 The plugin's documentation (setup, endpoints, configuration) as one self-contained
