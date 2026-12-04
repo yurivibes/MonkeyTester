@@ -4019,6 +4019,16 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
         elif path.startswith("/api/config/build/plugins/") and path.endswith("/config"):
             name = unquote(path[len("/api/config/build/plugins/"):-len("/config")])
             self._build_call(lambda: _builds().plugin_config(name))
+        elif path.startswith("/api/config/plugins/") and path.endswith("/device-config"):
+            # A device_config plugin's Configure panel: the plugin's GET /config.
+            if self._admin_required():
+                self.handle_device_config_get(
+                    unquote(path[len("/api/config/plugins/"):-len("/device-config")]))
+        elif path.startswith("/api/config/plugins/") and "/device-job/" in path:
+            # Poll a board operation the panel started (plugin GET /jobs/<id>?wait=20).
+            row, _, job_id = path[len("/api/config/plugins/"):].partition("/device-job/")
+            if self._admin_required():
+                self.handle_device_job_get(unquote(row), unquote(job_id))
         # Deprecated aliases of the built-in Gitea client's settings routes.
         elif path == "/api/config/gitea":
             self._build_call(lambda: legacy_gitea_settings(_builds().settings_with_checks()))
@@ -4519,6 +4529,16 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
             # Settings → Device Plugins: add/remove/edit device-plugin
             # registrations (config.json `plugins`).
             self.handle_plugin_config()
+        elif parsed.path.startswith("/api/config/plugins/") and (
+                parsed.path.endswith("/device-config") or parsed.path.endswith("/device-job")):
+            # A device_config plugin's Configure panel: build defaults
+            # (POST /config) and board operations (POST /jobs).
+            rest = parsed.path[len("/api/config/plugins/"):]
+            if self._admin_required():
+                if rest.endswith("/device-config"):
+                    self.handle_device_config_post(unquote(rest[:-len("/device-config")]))
+                else:
+                    self.handle_device_job_post(unquote(rest[:-len("/device-job")]))
         elif parsed.path.startswith("/api/config/plugins/") and parsed.path.endswith("/config"):
             # A device plugin's Configure panel (Name section): rename.
             if self._admin_required():
@@ -5729,6 +5749,99 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
         if new != row:
             out["renamed_from"] = row
         self.send_json(out)
+
+    # ── Device config (Configure panel of a device_config plugin) ──
+    # /api/config/plugins/<row>/device-config (GET/POST) and .../device-job
+    # (POST, then GET .../device-job/<id>). Admins only. The row resolves to
+    # its registered address and pairing token here; every plugin call is in
+    # plugin_client (device_config, device_config_save, device_job_start,
+    # device_job_get), which also refuses actions other than config/reboot/
+    # flash and drops any password value from what comes back.
+
+    def _send_device_plugin_error(self, e):
+        """A PluginError from a device-config relay: 400/404/409 keep their
+        status (bad value, unknown board, board busy), everything else —
+        including a rejected pairing token — is 502."""
+        status = e.status if e.status in (400, 404, 409) else (
+            400 if e.code in ("bad_request", "not_device_config") else 502)
+        self.send_json_status(status, {"error": e.message, "code": e.code,
+                                       "plugin": e.plugin, "plugin_status": e.status})
+
+    def _device_config_client(self, row):
+        """The PluginClient for a registered device-plugin row, or None after
+        sending 404 (unknown row) / 400 (the AI row, a build row)."""
+        pc = _plugin_client()
+        if not pc.loose_plugin_name(row):
+            self.send_json_status(404, {"error": f"no plugin {row!r} registered",
+                                        "code": "not_found"})
+            return None
+        if row == pc.AI_PLUGIN_NAME:
+            self.send_json_status(400, {"error": "the vision-model plugin has no device config",
+                                        "code": "bad_request"})
+            return None
+        cfg = load_config()
+        base = _plugin_registry(cfg)
+        if row not in base:
+            self.send_json_status(404, {"error": f"no plugin {row!r} registered",
+                                        "code": "not_found"})
+            return None
+        if isinstance(base[row], dict):
+            self.send_json_status(400, {"error": f"{row} is a build plugin; it has no device config",
+                                        "code": "bad_request"})
+            return None
+        try:
+            url = pc.normalize_plugin_url(base[row])
+            devices = pc.load_plugins(cfg)
+        except pc.PluginError as e:
+            self.send_json_status(400, {"error": e.message, "code": e.code})
+            return None
+        token = auth.plugin_token(row) or (devices[row].token if row in devices else "") or ""
+        return pc.PluginClient(row, url, token=token or None, timeout=10)
+
+    def _device_config_call(self, row, fn):
+        """Send fn(plugin_client module, client)'s result as JSON, plugin
+        errors through _send_device_plugin_error."""
+        client = self._device_config_client(row)
+        if client is None:
+            return
+        pc = _plugin_client()
+        try:
+            self.send_json(fn(pc, client))
+        except pc.PluginError as e:
+            self._send_device_plugin_error(e)
+
+    def handle_device_config_get(self, row):
+        """GET /api/config/plugins/<row>/device-config → the plugin's GET
+        /config (10 s: it reads every board live), no password value."""
+        self._device_config_call(row, lambda pc, c: pc.device_config(c))
+
+    def handle_device_config_post(self, row):
+        """POST /api/config/plugins/<row>/device-config {"build_defaults":
+        {...}} → the plugin's POST /config; the reply is its new GET /config."""
+        data = self._read_json_body()
+        if data is None:
+            return
+        self._device_config_call(row, lambda pc, c: pc.device_config_save(c, data))
+
+    def handle_device_job_post(self, row):
+        """POST /api/config/plugins/<row>/device-job {device, action, params,
+        timeout_ms} → the plugin's POST /jobs; only config, reboot and flash
+        (400 otherwise, checked before the plugin is called). → {job}."""
+        data = self._read_json_body()
+        if data is None:
+            return
+        pc = _plugin_client()
+        try:
+            pc.validate_device_job(data)
+        except pc.PluginError as e:
+            self._send_device_plugin_error(e)
+            return
+        self._device_config_call(row, lambda pc, c: {"job": pc.device_job_start(c, data)})
+
+    def handle_device_job_get(self, row, job_id):
+        """GET /api/config/plugins/<row>/device-job/<id> → the plugin's GET
+        /jobs/<id>?wait=20 (the panel polls until the job is terminal)."""
+        self._device_config_call(row, lambda pc, c: pc.device_job_get(c, job_id))
 
     def handle_delete_runs(self):
         """POST /api/runs/delete — body: {"runs": ["run_1", "run_2", ...]}.

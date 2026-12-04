@@ -270,6 +270,8 @@ class PluginSettingsTests(ServerCase):
                                            "plugin": {"name": "esp32", "version": "0.1.0"},
                                            "capabilities": ["flash"],
                                            "config": None, "docs": False,
+                                           # No GET /config device_config: true here.
+                                           "device_config": False,
                                            # Name column: the name /health reports.
                                            "display_name": "esp32", "default_name": "esp32",
                                            "renamable": False,

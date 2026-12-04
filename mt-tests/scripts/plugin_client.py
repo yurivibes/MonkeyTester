@@ -72,6 +72,12 @@ def _error_from_body(body, status):
     error = body.get("error")
     if isinstance(error, dict):
         return str(error.get("message") or f"HTTP {status}"), str(error.get("code") or "internal")
+    # {"error": "<code>", "message": "<why>"} (a device-config plugin's
+    # /config errors): the message is the human text, the error the code.
+    message = body.get("message")
+    if isinstance(message, str) and message and isinstance(error, str) \
+            and re.fullmatch(r"[a-z][a-z0-9_]*", error):
+        return message, str(body.get("code") or error)
     return str(error or f"HTTP {status}"), str(body.get("code") or "internal")
 
 
@@ -682,15 +688,25 @@ def plugins_status(env=None, timeout=3, ai_url="", ai_token=None, config=None):
     return out
 
 
-def _visual_config(client, timeout):
+def _probe_config(client, timeout):
+    """GET /config once for the Settings row, or None when it fails (most
+    device plugins have no /config)."""
+    try:
+        return client._request("GET", "/config", timeout=timeout)
+    except PluginError:
+        return None
+
+
+def _visual_config(client, timeout, body=None):
     """{selected, installed, token:{configured,last4}, provider, copilot} if GET
     /config carries model info — else None. This is the capability signal the
     Device Plugins panel uses: a plugin whose /config reports {model, token}
     owns its own configuration UI, so its row gets a click-through Configure
-    panel. The token is only ever read back as {configured, last4}."""
-    try:
-        body = client._request("GET", "/config", timeout=timeout)
-    except PluginError:
+    panel. The token is only ever read back as {configured, last4}. `body`
+    is an already fetched /config (None = fetch it now)."""
+    if body is None:
+        body = _probe_config(client, timeout)
+    if not isinstance(body, dict):
         return None
     model = body.get("model") if isinstance(body.get("model"), dict) else None
     token = body.get("token") if isinstance(body.get("token"), dict) else None
@@ -867,15 +883,160 @@ def ai_copilot_remove(client, timeout=10):
     return public_copilot(block)
 
 
+# ── Device config (PLUGIN_API.md "Device config: GET/POST /config + board jobs") ──
+# A device plugin whose GET /config says "device_config": true (the
+# ESP32-SERVER plugin: build defaults for the firmware it builds + the live
+# config of every board it owns) gets a device-config section in its
+# Configure panel. These helpers are the only place the viewer speaks that
+# API: GET/POST /config, and the board operations through the normal job API
+# (POST /jobs, GET /jobs/<id>?wait=). Only the actions below are relayed, and
+# a password value never passes on to a browser, even if a plugin sent one.
+
+DEVICE_JOB_ACTIONS = ("config", "reboot", "flash")
+DEVICE_CONFIG_TIMEOUT_S = 10      # GET /config reads every board live (2 s each, in parallel)
+DEVICE_CONFIG_SAVE_TIMEOUT_S = 15  # POST /config answers with a fresh GET /config body
+DEVICE_JOB_WAIT_S = 20             # one GET /jobs/<id>?wait= per poll from the panel
+MAX_DEVICE_JOB_TIMEOUT_MS = 1_800_000  # flash (nix build + esptool) asks for 900 000
+DEVICE_JOB_KEYS = ("device", "action", "params", "timeout_ms")
+# Params the viewer never relays: the panel builds the bundled firmware, it
+# never flashes a directory on the plugin host (a test step still can).
+DEVICE_JOB_REFUSED_PARAMS = ("firmware_dir",)
+_DEVICE_SECRET_KEYS = ("wifi_password", "password")
+_DEVICE_ID_RE = re.compile(r"[0-9A-Za-z][0-9A-Za-z:._/-]{0,127}")
+_JOB_ID_RE = re.compile(r"[0-9A-Za-z][0-9A-Za-z._-]{0,127}")
+_DEVICE_PARAM_KEY_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
+_DEVICE_VALUE_MAX = 256
+
+
+def scrub_device_secrets(value):
+    """`value` with every wifi_password / password key dropped, at any depth
+    (dicts inside lists too). password_set stays: it is the only thing the
+    viewer shows about a password."""
+    if isinstance(value, dict):
+        return {k: scrub_device_secrets(v) for k, v in value.items()
+                if k not in _DEVICE_SECRET_KEYS}
+    if isinstance(value, list):
+        return [scrub_device_secrets(v) for v in value]
+    return value
+
+
+def device_config(client, timeout=DEVICE_CONFIG_TIMEOUT_S):
+    """GET /config of a device-config plugin, without any password value.
+    Raises PluginError(not_device_config) when the plugin's /config doesn't
+    say device_config: true (the viewer relays nothing else of it)."""
+    body = client._request("GET", "/config", timeout=timeout)
+    if body.get("device_config") is not True:
+        raise PluginError("this plugin has no device config (its GET /config doesn't say "
+                          "device_config: true)", "not_device_config", plugin=client.name)
+    return scrub_device_secrets(body)
+
+
+def _check_device_value(where, value):
+    if value is None or isinstance(value, bool):
+        return
+    if not isinstance(value, (str, int)) or isinstance(value, float):
+        raise PluginError(f"{where}: must be a string", "bad_request")
+    if isinstance(value, str) and (len(value.encode()) > _DEVICE_VALUE_MAX or "\n" in value
+                                   or "\r" in value or "\0" in value):
+        raise PluginError(f"{where}: at most {_DEVICE_VALUE_MAX} bytes on one line",
+                          "bad_request")
+
+
+def device_config_save(client, payload, timeout=DEVICE_CONFIG_SAVE_TIMEOUT_S):
+    """POST /config {"build_defaults": {key: value|null}}; returns the new
+    GET /config body without any password value. The body must be exactly
+    that shape (anything else is refused before the plugin is called: 400
+    bad_request); the plugin validates the values themselves."""
+    if not isinstance(payload, dict) or set(payload) != {"build_defaults"} \
+            or not isinstance(payload["build_defaults"], dict):
+        raise PluginError('body must be {"build_defaults": {key: value, ...}}', "bad_request",
+                          plugin=client.name)
+    for key, value in payload["build_defaults"].items():
+        if not _DEVICE_PARAM_KEY_RE.fullmatch(key):
+            raise PluginError(f"build_defaults key {key!r} is not a setting name", "bad_request",
+                              plugin=client.name)
+        if isinstance(value, bool):
+            raise PluginError(f"{key}: must be a string or null", "bad_request",
+                              plugin=client.name)
+        _check_device_value(key, value)
+    body = client._request("POST", "/config", payload, timeout=timeout)
+    return scrub_device_secrets(body)
+
+
+def validate_device_job(data):
+    """The viewer's device-job body {device, action, params?, timeout_ms?}
+    checked and normalised, or PluginError(bad_request). Only the actions in
+    DEVICE_JOB_ACTIONS pass, params is a flat object of string/bool/int
+    values (no firmware_dir), timeout_ms an int 1000..MAX_DEVICE_JOB_TIMEOUT_MS."""
+    if not isinstance(data, dict):
+        raise PluginError("body must be a JSON object", "bad_request")
+    unknown = sorted(set(data) - set(DEVICE_JOB_KEYS))
+    if unknown:
+        raise PluginError(f"unknown keys: {', '.join(unknown)}", "bad_request")
+    action = data.get("action")
+    if action not in DEVICE_JOB_ACTIONS:
+        raise PluginError(f"action must be one of {', '.join(DEVICE_JOB_ACTIONS)} "
+                          f"(got {action!r})", "bad_request")
+    device = data.get("device")
+    if not isinstance(device, str) or not _DEVICE_ID_RE.fullmatch(device):
+        raise PluginError("device must be the board's id (its MAC)", "bad_request")
+    params = data.get("params", {})
+    if params is None:
+        params = {}
+    if not isinstance(params, dict):
+        raise PluginError("params must be an object", "bad_request")
+    for key, value in params.items():
+        if not isinstance(key, str) or not _DEVICE_PARAM_KEY_RE.fullmatch(key):
+            raise PluginError(f"param {key!r} is not a param name", "bad_request")
+        if key in DEVICE_JOB_REFUSED_PARAMS:
+            raise PluginError(f"param {key} is not relayed: the panel builds the bundled firmware",
+                              "bad_request")
+        if value is None:
+            raise PluginError(f"param {key}: must be a string or a bool", "bad_request")
+        _check_device_value(f"param {key}", value)
+    job = {"device": device, "action": action, "params": dict(params)}
+    timeout_ms = data.get("timeout_ms")
+    if timeout_ms is not None:
+        if isinstance(timeout_ms, bool) or not isinstance(timeout_ms, int) \
+                or not 1000 <= timeout_ms <= MAX_DEVICE_JOB_TIMEOUT_MS:
+            raise PluginError(f"timeout_ms must be an integer 1000-{MAX_DEVICE_JOB_TIMEOUT_MS}",
+                              "bad_request")
+        job["timeout_ms"] = timeout_ms
+    return job
+
+
+def device_job_start(client, data):
+    """POST /jobs for a board operation from the Configure panel: `data` is
+    checked with validate_device_job first. Returns the job (no password)."""
+    job = validate_device_job(data)
+    started = client.start_job(job["action"], job["params"], device=job["device"],
+                               timeout_ms=job.get("timeout_ms"))
+    return scrub_device_secrets(started)
+
+
+def device_job_get(client, job_id, wait=DEVICE_JOB_WAIT_S):
+    """GET /jobs/<id>?wait=<wait> for a job the panel started. A job whose
+    action isn't one of DEVICE_JOB_ACTIONS (a test's expect, ...) is not
+    relayed (PluginError not_found)."""
+    if not isinstance(job_id, str) or not _JOB_ID_RE.fullmatch(job_id):
+        raise PluginError("bad job id", "bad_request", plugin=client.name)
+    job = client.get_job(job_id, wait=wait)
+    if job.get("action") is not None and job.get("action") not in DEVICE_JOB_ACTIONS:
+        raise PluginError(f"job {job_id} is not a board operation from this panel", "not_found",
+                          status=404, plugin=client.name)
+    return scrub_device_secrets(job)
+
+
 def plugins_overview(env=None, timeout=3, tokens=None, ai_url="", ai_token=None, config=None):
     """{plugins: [{name, url, source, ok, contract_version, plugin, capabilities,
-    devices, config, error?}], error?} for the Settings page. The list is the
+    devices, config, device_config, error?}], error?} for the Settings page. The list is the
     device plugins in effect (config.json `plugins` once Settings owns it —
     source "config" —, else MT_PLUGINS minus the AI plugin), plus the AI plugin
     at ai_url (its address from Settings, source "settings"); error is set when
     the active list is malformed. A plugin that does not answer still lists,
     with its error. config is the _visual_config probe: non-null only for
-    plugins whose GET /config carries model info (the AI plugin's shape).
+    plugins whose GET /config carries model info (the AI plugin's shape);
+    device_config is true when that same GET /config says device_config: true.
     tokens ({name: token}) overrides the env token for some plugins."""
     plugins, error = _viewer_plugins_or_error(env, ai_url, ai_token, config)
     for name, token in (tokens or {}).items():
@@ -887,7 +1048,7 @@ def plugins_overview(env=None, timeout=3, tokens=None, ai_url="", ai_token=None,
         source = ("settings" if client.name == AI_PLUGIN_NAME else
                   ("config" if isinstance((config or {}).get("plugins"), dict) else "MT_PLUGINS"))
         entry = dict(name=client.name, **entry, source=source, capabilities=[], devices=[],
-                     config=None)
+                     config=None, device_config=False)
         if body is not None:
             entry["capabilities"] = body.get("capabilities") or []
             # The optional /health `docs` path, raw: the viewer validates it
@@ -898,7 +1059,12 @@ def plugins_overview(env=None, timeout=3, tokens=None, ai_url="", ai_token=None,
                 entry["devices"] = client.devices(timeout=timeout)
             except PluginError:
                 pass
-            entry["config"] = _visual_config(client, timeout)
+            cfg_body = _probe_config(client, timeout)
+            entry["config"] = _visual_config(client, timeout, cfg_body) if cfg_body else None
+            # device_config: its Configure panel gets the device-config
+            # section (build defaults + boards), loaded on open through
+            # /api/config/plugins/<row>/device-config.
+            entry["device_config"] = bool(cfg_body and cfg_body.get("device_config") is True)
         return entry
 
     out = {"plugins": _each_plugin(plugins, check)}
