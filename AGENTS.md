@@ -475,7 +475,10 @@ Variables: a bare `KEY=VALUE` step (no space before `=`) stores a value and ever
 Multi-device runs keep aggregate `run_metadata.json` at the run root and
 isolate each device's artifacts and progress under `devices/device_N/` using
 the same layout. This lets `test-b.html` switch detail panels without mixing
-results from different devices.
+results from different devices. The runner switches its output to a device's
+folder before reporting anything for it, including the iOS app install
+(`devices/ios_device_N/`): progress written while the last Android device is
+still selected would stay on that device and keep the run "in progress".
 
 ## Constraints & Conventions
 - Device ids are whatever the Mobile Controller reports: adb serials or iPhone UDIDs. The runner asks it which platform each id is. iOS simulators and Android emulators are not supported.
