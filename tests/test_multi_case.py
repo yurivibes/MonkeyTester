@@ -52,7 +52,7 @@ class PlanUploadTests(unittest.TestCase):
         self.assertIn("provisioning/snapshots/android/443x980@2.438x/sheet.png",
                       [p for p, _ in layout["files"]])
 
-    def test_setup_order_file_stages_at_the_root(self):
+    def test_leftover_setup_txt_part_is_dropped(self):
         layout, err = app.plan_test_upload(
             [part("SETUP.txt", b"prov\neula\n"),
              part("eula/INSTRUCTION.txt"), part("eula/t.txt"),
@@ -60,7 +60,15 @@ class PlanUploadTests(unittest.TestCase):
             [])
         self.assertIsNone(err)
         self.assertEqual(layout["cases"], ["eula", "prov"])
-        self.assertEqual(layout["files"][0], ("SETUP.txt", b"prov\neula\n"))
+        self.assertNotIn("SETUP.txt", [p for p, _ in layout["files"]])
+
+    def test_cases_are_listed_numbered_first_then_alphabetically(self):
+        layout, err = app.plan_test_upload(
+            [part(f"{c}/INSTRUCTION.txt") for c in ("zeta", "10-late", "Alpha", "2-early")]
+            + [part(f"{c}/t.txt") for c in ("zeta", "10-late", "Alpha", "2-early")],
+            [])
+        self.assertIsNone(err)
+        self.assertEqual(layout["cases"], ["2-early", "10-late", "Alpha", "zeta"])
 
     def test_each_case_needs_its_own_instruction_and_a_test(self):
         _, err = app.plan_test_upload([part("a/INSTRUCTION.txt"), part("a/t.txt"), part("b/t.txt")], [])
@@ -161,18 +169,23 @@ class RunnerDiscoveryTests(unittest.TestCase):
         self.assertEqual(core.test_label(files[1]), "provisioning / 01_a")
         self.assertEqual(core.test_case_of(files[0]), "eula")
 
-    def test_setup_txt_fixes_the_case_order(self):
-        make_cases(self.tmp.name, {"provisioning": ["01_a.txt"], "eula": ["e.txt"]})
-        Path(self.tmp.name, "SETUP.txt").write_text("# suites, run order\nprovisioning\n\neula\n")
+    def test_numbered_cases_run_first_by_number_then_alphabetically(self):
+        make_cases(self.tmp.name, {"onboarding": ["t.txt"], "10-cleanup": ["t.txt"],
+                                   "Basics": ["t.txt"], "2-setup": ["t.txt"],
+                                   "01-provision": ["t.txt"]})
         files = self.resolve(self.tmp.name)
-        self.assertEqual([core.test_name_of(f) for f in files],
-                         ["provisioning__01_a", "eula__e"])
+        self.assertEqual([core.test_case_of(f) for f in files],
+                         ["01-provision", "2-setup", "10-cleanup", "Basics", "onboarding"])
 
-    def test_setup_txt_unlisted_cases_run_last_in_name_order(self):
-        make_cases(self.tmp.name, {"a": ["t.txt"], "b": ["t.txt"], "c": ["t.txt"]})
-        Path(self.tmp.name, "SETUP.txt").write_text("c\nghost\n")
-        files = self.resolve(self.tmp.name)
-        self.assertEqual([core.test_case_of(f) for f in files], ["c", "a", "b"])
+    def test_leftover_setup_txt_is_ignored_with_a_warning(self):
+        make_cases(self.tmp.name, {"a": ["t.txt"], "b": ["t.txt"]})
+        Path(self.tmp.name, "SETUP.txt").write_text("b\nDEVICE: android, physical\n")
+        out = io.StringIO()
+        args = argparse.Namespace(test_files=None, test_file=None, test_dir=self.tmp.name)
+        with redirect_stdout(out):
+            files = core.resolve_test_files(args)
+        self.assertEqual([core.test_case_of(f) for f in files], ["a", "b"])
+        self.assertIn("SETUP.txt is no longer used", out.getvalue())
 
     def test_single_case_dir_keeps_plain_names(self):
         make_cases(self.tmp.name, {"only": ["a.txt"]})

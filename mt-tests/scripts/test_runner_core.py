@@ -33,6 +33,7 @@ import vision_analyzer
 import controller_client as controller
 import apk_manifest
 import device_requirements
+import case_order
 import plugin_client
 
 
@@ -505,9 +506,8 @@ def resolve_test_files(args) -> list:
             sys.exit(1)
         cases = find_case_folders(test_dir)
         if cases:
-            # Multi-case run: every case folder, SETUP.txt order at the tests
-            # root (name order for folders it doesn't name, or no SETUP.txt),
-            # each with its own INSTRUCTION.txt (MODE, CLEAR_DATA) and
+            # Multi-case run: every case folder in case_order order (numbered
+            # names first, then alphabetical), each with its own INSTRUCTION.txt (MODE, CLEAR_DATA) and
             # snapshots.
             _multi_case_root = Path(test_dir).resolve()
             all_txt = [tf for case in cases for tf in discover_tests_in_folder(str(case))]
@@ -892,8 +892,8 @@ def load_run_metadata():
 def discover_tests_in_folder(folder_path):
     """Discover all .txt test files in a folder, excluding setup files.
 
-    INSTRUCTION.txt is a case's setup; SETUP.txt is the run-wide suite order
-    at the tests root (never a test either)."""
+    INSTRUCTION.txt is a case's setup; a leftover SETUP.txt at the tests root
+    (no longer used) is never a test either."""
     pattern = os.path.join(folder_path, "*.txt")
     all_txt = sorted(glob.glob(pattern))
     # Exclude INSTRUCTION.txt and SETUP.txt (setup, not a test case)
@@ -978,45 +978,24 @@ def _parse_instruction_header_keys(content):
 _multi_case_root = None
 
 
-def read_setup_order(test_dir):
-    """The case order named by SETUP.txt at the tests root, or None.
-
-    One case folder name per line; blank lines and # comments allowed, a
-    name listed twice counts once (first position). No SETUP.txt -> None,
-    and the folders keep their plain name order."""
-    path = Path(test_dir) / "SETUP.txt"
-    if not path.is_file():
-        return None
-    names, seen = [], set()
-    for line in path.read_text().splitlines():
-        stripped = line.strip()
-        if stripped and not stripped.startswith('#') and stripped not in seen:
-            seen.add(stripped)
-            names.append(stripped)
-    return names
+SETUP_FILE = "SETUP.txt"  # no longer used; ignored with a warning when present
 
 
 def find_case_folders(test_dir):
     """Case folders directly under test_dir (each holds an INSTRUCTION.txt).
 
-    Run order: SETUP.txt at test_dir's root lists case names, one per line,
-    and fixes the order; folders it doesn't name run after the listed ones,
-    in name order. Without SETUP.txt the folders run in name order. Empty
-    when test_dir is itself a single case."""
+    Run order (case_order.case_sort_key): folders whose name starts with a
+    number first, by that number, then the others alphabetically. Empty when
+    test_dir is itself a single case."""
     root = Path(test_dir)
     if not root.is_dir() or discover_tests_in_folder(str(root)):
         return []
+    if (root / SETUP_FILE).is_file():
+        print(f"\n  [{_ts()}] WARNING: SETUP.txt is no longer used (ignored): cases run "
+              f"numbered first, then alphabetically; header keys go in each case's INSTRUCTION.txt")
     by_name = {d.name: d for d in root.iterdir()
                if d.is_dir() and (d / "INSTRUCTION.txt").is_file()}
-    listed = read_setup_order(test_dir)
-    if listed:
-        unknown = [n for n in listed if n not in by_name]
-        if unknown:
-            print(f"\n  [{_ts()}] WARNING: SETUP.txt names cases not on disk: {', '.join(unknown)}")
-        ordered = [by_name[n] for n in listed if n in by_name]
-        ordered += [by_name[n] for n in sorted(by_name) if n not in set(listed)]
-        return ordered
-    return [by_name[n] for n in sorted(by_name)]
+    return [by_name[n] for n in case_order.sort_cases(by_name)]
 
 
 def test_case_of(test_path):

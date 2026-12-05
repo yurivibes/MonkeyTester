@@ -28,6 +28,7 @@ builds.TOKEN_LOOKUP = auth.plugin_token
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "mt-tests" / "scripts"))
 import device_requirements  # noqa: E402 (the runner's DEVICE line parser, shared)
+import case_order  # noqa: E402 (the runner's case run order, shared)
 
 TEST_DIR = Path(__file__).parent / "Run"
 CONFIG_FILE = TEST_DIR / "config.json"
@@ -1991,19 +1992,17 @@ def plan_test_upload(txt_parts, snapshot_parts, payload_parts=()):
         return {"cases": [], "files": files + payloads}, None
 
     by_case = {}
-    setup_root = []
     for f in txt_parts:
         path = f.get("path") or ""
         if path == "SETUP.txt" and f["filename"] == "SETUP.txt":
-            # Run-wide suite order, staged at the tests root (runner reads
-            # it to fix the case order).
-            setup_root = [("SETUP.txt", f["content"])]
+            # Older submit.py versions upload mt-tests/SETUP.txt; it is no
+            # longer used (cases run in case_order order), so drop it.
             continue
         case, sep, name = path.partition("/")
         if not sep or not CASE_NAME_RE.match(case) or name != f["filename"] or "/" in name:
             return None, f"Test file {f.get('path')!r} must be <case>/<file>.txt in a multi-case upload"
         by_case.setdefault(case, []).append(f)
-    for case, parts in sorted(by_case.items()):
+    for case, parts in sorted(by_case.items(), key=lambda kv: case_order.case_sort_key(kv[0])):
         names = [p["filename"] for p in parts]
         if names.count("INSTRUCTION.txt") != 1:
             return None, f"Case {case}: exactly one INSTRUCTION.txt file is required"
@@ -2019,7 +2018,7 @@ def plan_test_upload(txt_parts, snapshot_parts, payload_parts=()):
     payloads, error = _plan_payloads(payload_parts, True, by_case, [p for p, _ in files])
     if error:
         return None, error
-    return {"cases": sorted(by_case), "files": setup_root + files + payloads}, None
+    return {"cases": case_order.sort_cases(by_case), "files": files + payloads}, None
 
 
 def _setup_log_url(run, run_dir, log, device_id=None):
@@ -2813,7 +2812,7 @@ def get_case_summary(run):
     meta = get_run_metadata(run) or {}
     queued = [c for c in (meta.get("cases") or []) if isinstance(c, str) and c]
     order = list(queued)
-    for case in sorted(per_case):
+    for case in case_order.sort_cases(per_case):
         if case not in order:
             order.append(case)
 

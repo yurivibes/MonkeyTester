@@ -29,6 +29,17 @@ import urllib.error
 import urllib.request
 from urllib.parse import quote, urlencode
 
+
+def _sort_cases(names):
+    """Cases in the runner's run order (mt-tests/scripts/case_order.py)."""
+    import sys
+    from pathlib import Path
+    scripts = str(Path(__file__).resolve().parent / "mt-tests" / "scripts")
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import case_order
+    return case_order.sort_cases(names)
+
 CONTRACT = "monkeytester-build-plugin"
 SUPPORTED_CONTRACT_VERSIONS = (1,)
 
@@ -202,7 +213,7 @@ class BuildPluginClient:
         body = self._request("GET", repo_path(repo) + "/cases?" + urlencode({"ref": ref}),
                              timeout=timeout)
         out = {"repo": repo, "ref": ref,
-               "cases": sorted(str(c) for c in body.get("cases") or [] if isinstance(c, str)),
+               "cases": _sort_cases(str(c) for c in body.get("cases") or [] if isinstance(c, str)),
                "recipes": recipe_flags(body.get("recipes"))}
         devices = device_lines(body.get("devices"))
         if devices is not None:
