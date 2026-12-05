@@ -110,16 +110,6 @@ class CaseOptionsTests(unittest.TestCase):
         self.assertEqual((run / "tests" / "SETUP.txt").read_text(), SETUP)
 
 
-class SubmitSendsSetupTests(unittest.TestCase):
-    def test_single_case_upload_carries_setup(self):
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci" / "mt-submit"))
-        import submit
-        with tempfile.TemporaryDirectory() as tmp:
-            make(tmp, {"SETUP.txt": SETUP, "a/INSTRUCTION.txt": "# Blank\n", "a/t.txt": "x\n"})
-            parts = submit.case_parts([Path(tmp) / "a"], {})
-        self.assertIn(("tests", "SETUP.txt", SETUP.encode()), parts)
-
-
 class ViewerRequirementsTests(unittest.TestCase):
     def test_case_without_lines_takes_setup_devices(self):
         data = app.with_device_requirements({

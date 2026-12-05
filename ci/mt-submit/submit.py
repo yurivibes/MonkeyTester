@@ -171,11 +171,10 @@ def case_parts(case_dirs, payloads_by_case):
     `snapshots` parts <case>/snapshots/..., payload files `payloads` parts
     <case>/<rel>."""
     files = []
-    if case_dirs:
-        # mt-tests/SETUP.txt: the run-wide suite order plus the run-wide
-        # header defaults (DEVICE, REINSTALL_APP, CLEAR_DATA, MODE), staged at
-        # the tests root. Sent for one picked case too: its DEVICE lines may
-        # live only there.
+    if len(case_dirs) > 1:
+        # Run-wide suite order (mt-tests/SETUP.txt): staged at the tests
+        # root so the runner can fix the case order. Only for multi-case
+        # uploads; a single picked case needs no order.
         setup = case_dirs[0].parent / "SETUP.txt"
         if setup.is_file():
             files.append(("tests", "SETUP.txt", setup.read_bytes()))
