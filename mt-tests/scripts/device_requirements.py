@@ -26,7 +26,7 @@ PLATFORM_LABELS = {"ios": "iOS", "android": "Android"}
 # The controller's kind for a virtual device of each platform.
 VIRTUAL_KINDS = {"ios": "simulator", "android": "emulator"}
 SYNTAX = "DEVICE: <ios|android>, <physical|virtual> [= <device>, ...]"
-NO_DEVICE_LINE = "no DEVICE line in INSTRUCTION.txt or SETUP.txt"
+NO_DEVICE_LINE = "INSTRUCTION.txt has no DEVICE line"
 ON_CONTROLLER = "on the Mobile Controller"
 IN_RUN = "among this run's devices"
 

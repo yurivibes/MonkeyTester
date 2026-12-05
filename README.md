@@ -422,14 +422,15 @@ MODE: once
 
 A case runs only on the run's devices one of its `DEVICE` lines selects; other devices
 don't run it. Its tests are **Unavailable** (and the run fails) when the case has no
-`DEVICE` line ("no DEVICE line in INSTRUCTION.txt or SETUP.txt"), a malformed one (the parse error),
+`DEVICE` line ("INSTRUCTION.txt has no DEVICE line"), a malformed one (the parse error),
 or a line the run's devices can't meet: a named device that isn't on the Mobile Controller
 or wasn't ticked, or no device at all of that platform and kind. The Build & Test form
 shows the same problems under **Missing DEVICE requirements** before the build starts.
 
 Each `mt-tests/<case>/` folder needs an `INSTRUCTION.txt` (with at least one
-`DEVICE` line) and at least one test `.txt`. All cases go into the one run, in
-folder-name order, each keeping its own `INSTRUCTION.txt` (`DEVICE`, `MODE`,
+`DEVICE` line) and at least one test `.txt`. All cases go into the one run:
+folders whose name starts with a number first, by that number (`2-setup` before
+`10-cleanup`), then the rest alphabetically. There is no `SETUP.txt`; each case keeps its own `INSTRUCTION.txt` (`DEVICE`, `MODE`,
 `CLEAR_DATA`) and snapshot baselines. Files a
 test references with `@file:<path>` (plugin payloads, see PLUGIN_API.md) are
 relative to the case folder, must stay inside it, and are uploaded with the case

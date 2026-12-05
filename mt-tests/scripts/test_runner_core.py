@@ -33,6 +33,7 @@ import vision_analyzer
 import controller_client as controller
 import apk_manifest
 import device_requirements
+import case_order
 import plugin_client
 
 
@@ -416,10 +417,13 @@ def record_setup_failure(test_files, device_id, message, log_file=None, unavaila
 
 
 def instruction_device_lines(test_dir):
-    """Raw DEVICE values a test folder runs with, in file order: its
-    INSTRUCTION.txt's DEVICE lines, or SETUP.txt's when the case has none
-    (see case_options). [] when neither file has one."""
-    return case_options(test_dir)[0]['device']
+    """Raw DEVICE values of a test folder's INSTRUCTION.txt, in file order
+    ([] when the file or the line is missing)."""
+    try:
+        with open(os.path.join(str(test_dir), "INSTRUCTION.txt")) as f:
+            return parse_instruction_options(f.read())[0]['device']
+    except OSError:
+        return []
 
 
 def plan_device_tests(test_files, devices, friendly=None):
@@ -502,9 +506,8 @@ def resolve_test_files(args) -> list:
             sys.exit(1)
         cases = find_case_folders(test_dir)
         if cases:
-            # Multi-case run: every case folder, SETUP.txt order at the tests
-            # root (name order for folders it doesn't name, or no SETUP.txt),
-            # each with its own INSTRUCTION.txt (MODE, CLEAR_DATA) and
+            # Multi-case run: every case folder in case_order order (numbered
+            # names first, then alphabetical), each with its own INSTRUCTION.txt (MODE, CLEAR_DATA) and
             # snapshots.
             _multi_case_root = Path(test_dir).resolve()
             all_txt = [tf for case in cases for tf in discover_tests_in_folder(str(case))]
@@ -545,8 +548,7 @@ TEST_SOURCES_DIR = "tests"  # <run>/tests/[<case>/]: the .txt files the run used
 
 def save_test_sources(test_files) -> None:
     """Copy each test's .txt and its case's INSTRUCTION.txt into
-    <run>/tests/ (<run>/tests/<case>/ in a multi-case run, plus the tests
-    root's SETUP.txt as <run>/tests/SETUP.txt), so the run page
+    <run>/tests/ (<run>/tests/<case>/ in a multi-case run), so the run page
     shows the files exactly as this run used them. Best effort: a failed
     copy is logged and never stops the run."""
     root = RUN_ROOT / TEST_SOURCES_DIR
@@ -560,9 +562,6 @@ def save_test_sources(test_files) -> None:
             instruction = src.parent / "INSTRUCTION.txt"
             if instruction.is_file() and not (dest / "INSTRUCTION.txt").exists():
                 shutil.copyfile(instruction, dest / "INSTRUCTION.txt")
-            setup = src.parent.parent / SETUP_FILE
-            if case and setup.is_file() and not (root / SETUP_FILE).exists():
-                shutil.copyfile(setup, root / SETUP_FILE)
         except OSError as e:
             print(f"  [{_ts()}] WARNING: could not save test source {src}: {e}")
 
@@ -893,8 +892,8 @@ def load_run_metadata():
 def discover_tests_in_folder(folder_path):
     """Discover all .txt test files in a folder, excluding setup files.
 
-    INSTRUCTION.txt is a case's setup; SETUP.txt is the run-wide suite order
-    at the tests root (never a test either)."""
+    INSTRUCTION.txt is a case's setup; a leftover SETUP.txt at the tests root
+    (no longer used) is never a test either."""
     pattern = os.path.join(folder_path, "*.txt")
     all_txt = sorted(glob.glob(pattern))
     # Exclude INSTRUCTION.txt and SETUP.txt (setup, not a test case)
@@ -940,20 +939,6 @@ def parse_instruction_options(content):
     return options, body
 
 
-def _set_header_option(options, key, value):
-    """Store one header key's value (INSTRUCTION.txt and SETUP.txt alike)."""
-    if key == 'device':
-        options['device'].append(value.strip())
-        return
-    value = value.strip().lower()
-    if key == 'mode':
-        options['mode'] = 'once' if 'once' in value else 'everytime'
-    elif key == 'clear_data':
-        options['clear_data'] = 'first' if value == 'first' else 'everytime'
-    else:
-        options['reinstall_app'] = value in ('true', 'yes')
-
-
 def _parse_instruction_header_keys(content):
     """parse_instruction_options plus the set of header keys the file sets."""
     options = {'mode': 'everytime', 'clear_data': 'everytime',
@@ -971,7 +956,16 @@ def _parse_instruction_header_keys(content):
             key = key.strip().lower()
             if sep and key in INSTRUCTION_HEADER_KEYS:
                 keys.add(key)
-                _set_header_option(options, key, value)
+                if key == 'device':
+                    options['device'].append(value.strip())
+                    continue
+                value = value.strip().lower()
+                if key == 'mode':
+                    options['mode'] = 'once' if 'once' in value else 'everytime'
+                elif key == 'clear_data':
+                    options['clear_data'] = 'first' if value == 'first' else 'everytime'
+                else:
+                    options['reinstall_app'] = value in ('true', 'yes')
                 continue
             in_header = False
         body.append(line)
@@ -984,120 +978,24 @@ def _parse_instruction_header_keys(content):
 _multi_case_root = None
 
 
-SETUP_FILE = "SETUP.txt"
-
-
-def parse_setup(content):
-    """Parse a SETUP.txt (the tests root of a multi-case run).
-
-    Every line shaped ``KEY: value`` is a setting: the INSTRUCTION.txt header
-    keys (MODE, CLEAR_DATA, REINSTALL_APP, DEVICE; same values) are run-wide
-    defaults for every case, and a case's own INSTRUCTION.txt value wins
-    (see case_options). Any other non-blank, non-# line is a case name: the
-    run order. Case names can't hold ':', so the two never mix, and lines
-    may come in any order.
-
-    Returns ``(options, keys, names, unknown)``: options as
-    parse_instruction_options, the header keys the file sets, the case names
-    (a name listed twice counts once, first position) and the unknown
-    ``KEY: value`` keys (ignored)."""
-    options = {'mode': 'everytime', 'clear_data': 'everytime',
-               'reinstall_app': False, 'device': []}
-    keys, names, unknown = set(), [], []
-    for line in content.splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.startswith('#'):
-            continue
-        key, sep, value = stripped.partition(':')
-        if not sep:
-            if stripped not in names:
-                names.append(stripped)
-            continue
-        key = key.strip().lower()
-        if key not in INSTRUCTION_HEADER_KEYS:
-            unknown.append(key)
-            continue
-        keys.add(key)
-        _set_header_option(options, key, value)
-    return options, keys, names, unknown
-
-
-def read_setup(test_dir):
-    """parse_setup of SETUP.txt at test_dir, or None when there is none
-    (or it can't be read)."""
-    path = Path(test_dir) / SETUP_FILE
-    if not path.is_file():
-        return None
-    try:
-        return parse_setup(path.read_text(encoding="utf-8", errors="replace"))
-    except OSError:
-        return None
-
-
-def read_setup_order(test_dir):
-    """The case order named by SETUP.txt at the tests root, or None.
-
-    One case folder name per line; blank lines, # comments and ``KEY: value``
-    settings (see parse_setup) are not names; a name listed twice counts
-    once (first position). No SETUP.txt -> None, and the folders keep their
-    plain name order."""
-    setup = read_setup(test_dir)
-    if setup is None:
-        return None
-    if setup[3]:
-        print(f"\n  [{_ts()}] WARNING: SETUP.txt has unknown settings (ignored): "
-              f"{', '.join(setup[3])}")
-    return setup[2]
-
-
-def case_options(test_dir):
-    """The header options a case folder runs with: (options, keys).
-
-    Its INSTRUCTION.txt header, with SETUP.txt (at the folder's parent, the
-    tests root of a multi-case run) filling in what the case leaves out:
-    MODE, CLEAR_DATA and REINSTALL_APP when the case doesn't set the key,
-    and DEVICE when the case has no DEVICE line at all (the case's lines
-    replace SETUP's, never merge). A key taken from SETUP.txt counts as set
-    by the case (keys)."""
-    try:
-        with open(os.path.join(str(test_dir), "INSTRUCTION.txt")) as f:
-            options, _, keys = _parse_instruction_header_keys(f.read())
-    except OSError:
-        options, _, keys = _parse_instruction_header_keys("")
-    setup = read_setup(Path(str(test_dir)).parent)
-    if setup is not None:
-        s_options, s_keys = setup[0], setup[1]
-        for key in ('mode', 'clear_data', 'reinstall_app'):
-            if key in s_keys and key not in keys:
-                options[key] = s_options[key]
-                keys.add(key)
-        if not options['device'] and s_options['device']:
-            options['device'] = list(s_options['device'])
-            keys.add('device')
-    return options, keys
+SETUP_FILE = "SETUP.txt"  # no longer used; ignored with a warning when present
 
 
 def find_case_folders(test_dir):
     """Case folders directly under test_dir (each holds an INSTRUCTION.txt).
 
-    Run order: SETUP.txt at test_dir's root lists case names, one per line,
-    and fixes the order; folders it doesn't name run after the listed ones,
-    in name order. Without SETUP.txt the folders run in name order. Empty
-    when test_dir is itself a single case."""
+    Run order (case_order.case_sort_key): folders whose name starts with a
+    number first, by that number, then the others alphabetically. Empty when
+    test_dir is itself a single case."""
     root = Path(test_dir)
     if not root.is_dir() or discover_tests_in_folder(str(root)):
         return []
+    if (root / SETUP_FILE).is_file():
+        print(f"\n  [{_ts()}] WARNING: SETUP.txt is no longer used (ignored): cases run "
+              f"numbered first, then alphabetically; header keys go in each case's INSTRUCTION.txt")
     by_name = {d.name: d for d in root.iterdir()
                if d.is_dir() and (d / "INSTRUCTION.txt").is_file()}
-    listed = read_setup_order(test_dir)
-    if listed:
-        unknown = [n for n in listed if n not in by_name]
-        if unknown:
-            print(f"\n  [{_ts()}] WARNING: SETUP.txt names cases not on disk: {', '.join(unknown)}")
-        ordered = [by_name[n] for n in listed if n in by_name]
-        ordered += [by_name[n] for n in sorted(by_name) if n not in set(listed)]
-        return ordered
-    return [by_name[n] for n in sorted(by_name)]
+    return [by_name[n] for n in case_order.sort_cases(by_name)]
 
 
 def test_case_of(test_path):
@@ -1147,20 +1045,35 @@ def parse_instruction_header(content):
 
 
 def instruction_clear_data(test_dir):
-    """The CLEAR_DATA option a test folder runs with (INSTRUCTION.txt, else
-    SETUP.txt; 'everytime' when neither sets it)."""
-    return case_options(test_dir)[0]['clear_data']
+    """The CLEAR_DATA option of a test folder's INSTRUCTION.txt
+    ('everytime' when the file or the key is missing)."""
+    path = os.path.join(str(test_dir), "INSTRUCTION.txt")
+    try:
+        with open(path) as f:
+            return parse_instruction_options(f.read())[0]['clear_data']
+    except OSError:
+        return 'everytime'
 
 
 def instruction_sets_clear_data(test_dir):
-    """Whether the folder's INSTRUCTION.txt, or SETUP.txt for it, sets CLEAR_DATA."""
-    return 'clear_data' in case_options(test_dir)[1]
+    """Whether a test folder's INSTRUCTION.txt has a CLEAR_DATA header key."""
+    path = os.path.join(str(test_dir), "INSTRUCTION.txt")
+    try:
+        with open(path) as f:
+            return 'clear_data' in _parse_instruction_header_keys(f.read())[2]
+    except OSError:
+        return False
 
 
 def instruction_reinstall_app(test_dir):
-    """The REINSTALL_APP option a test folder runs with (INSTRUCTION.txt,
-    else SETUP.txt; False when neither sets it)."""
-    return case_options(test_dir)[0]['reinstall_app']
+    """The REINSTALL_APP option of a test folder's INSTRUCTION.txt
+    (False when the file or the key is missing)."""
+    path = os.path.join(str(test_dir), "INSTRUCTION.txt")
+    try:
+        with open(path) as f:
+            return parse_instruction_options(f.read())[0]['reinstall_app']
+    except OSError:
+        return False
 
 
 # (output dir, test folder) pairs whose first test already started from
@@ -1256,8 +1169,7 @@ def run_instructions(test_path):
     with open(instruction_path) as f:
         content = f.read()
 
-    _, steps_content = parse_instruction_header(content)
-    mode = case_options(test_dir)[0]['mode']  # SETUP.txt may set it run-wide
+    mode, steps_content = parse_instruction_header(content)
     print(f"  [{_ts()}] Instruction mode: {mode}")
 
     if mode == 'once':

@@ -29,6 +29,17 @@ import urllib.error
 import urllib.request
 from urllib.parse import quote, urlencode
 
+
+def _sort_cases(names):
+    """Cases in the runner's run order (mt-tests/scripts/case_order.py)."""
+    import sys
+    from pathlib import Path
+    scripts = str(Path(__file__).resolve().parent / "mt-tests" / "scripts")
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import case_order
+    return case_order.sort_cases(names)
+
 CONTRACT = "monkeytester-build-plugin"
 SUPPORTED_CONTRACT_VERSIONS = (1,)
 
@@ -197,19 +208,16 @@ class BuildPluginClient:
 
     def cases(self, repo, ref, timeout=30):
         """GET /repos/<o>/<r>/cases?ref= -> {repo, ref, cases, recipes,
-        devices?, setup_devices?}; devices only when the plugin reports the
-        cases' DEVICE lines, and then setup_devices too (SETUP.txt's DEVICE
-        lines; [] from a plugin that doesn't send them)."""
+        devices?}; devices only when the plugin reports the cases' DEVICE
+        lines."""
         body = self._request("GET", repo_path(repo) + "/cases?" + urlencode({"ref": ref}),
                              timeout=timeout)
         out = {"repo": repo, "ref": ref,
-               "cases": sorted(str(c) for c in body.get("cases") or [] if isinstance(c, str)),
+               "cases": _sort_cases(str(c) for c in body.get("cases") or [] if isinstance(c, str)),
                "recipes": recipe_flags(body.get("recipes"))}
         devices = device_lines(body.get("devices"))
         if devices is not None:
             out["devices"] = devices
-            setup = device_lines({"": body.get("setup_devices")}) or {}
-            out["setup_devices"] = setup.get("", [])
         return out
 
     def write_tests(self, repo, payload, timeout=60):
