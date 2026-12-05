@@ -28,6 +28,7 @@ builds.TOKEN_LOOKUP = auth.plugin_token
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "mt-tests" / "scripts"))
 import device_requirements  # noqa: E402 (the runner's DEVICE line parser, shared)
+import case_order  # noqa: E402 (the runner's case run order, shared)
 
 TEST_DIR = Path(__file__).parent / "Run"
 CONFIG_FILE = TEST_DIR / "config.json"
@@ -1705,17 +1706,14 @@ def resolve_run_targets(fields):
 def with_device_requirements(data):
     """A /api/builds/cases answer plus `requirements` {case: {lines, error}}:
     each case's DEVICE lines parsed by the runner's parser (lines =
-    [{raw, platform, kind, names}], error = no or a malformed line). A case
-    without DEVICE lines of its own takes SETUP.txt's (`setup_devices`), the
-    runner's rule (case lines replace SETUP's, never merge). Only when the
-    build plugin sent `devices`; without it the requirements are unknown and
-    the form neither preselects nor blocks."""
+    [{raw, platform, kind, names}], error = no or a malformed line). Only
+    when the build plugin sent `devices`; without it the requirements are
+    unknown and the form neither preselects nor blocks."""
     devices = data.get("devices")
     if isinstance(devices, dict):
-        setup = data.get("setup_devices") or []
         requirements = {}
         for case in data.get("cases") or []:
-            values = devices.get(case) or setup
+            values = devices.get(case) or []
             reqs, error = device_requirements.parse_device_lines(values)
             requirements[case] = {"lines": reqs, "error": error}
         data = {**data, "requirements": requirements}
@@ -1994,19 +1992,17 @@ def plan_test_upload(txt_parts, snapshot_parts, payload_parts=()):
         return {"cases": [], "files": files + payloads}, None
 
     by_case = {}
-    setup_root = []
     for f in txt_parts:
         path = f.get("path") or ""
         if path == "SETUP.txt" and f["filename"] == "SETUP.txt":
-            # Run-wide suite order, staged at the tests root (runner reads
-            # it to fix the case order).
-            setup_root = [("SETUP.txt", f["content"])]
+            # Older submit.py versions upload mt-tests/SETUP.txt; it is no
+            # longer used (cases run in case_order order), so drop it.
             continue
         case, sep, name = path.partition("/")
         if not sep or not CASE_NAME_RE.match(case) or name != f["filename"] or "/" in name:
             return None, f"Test file {f.get('path')!r} must be <case>/<file>.txt in a multi-case upload"
         by_case.setdefault(case, []).append(f)
-    for case, parts in sorted(by_case.items()):
+    for case, parts in sorted(by_case.items(), key=lambda kv: case_order.case_sort_key(kv[0])):
         names = [p["filename"] for p in parts]
         if names.count("INSTRUCTION.txt") != 1:
             return None, f"Case {case}: exactly one INSTRUCTION.txt file is required"
@@ -2022,7 +2018,7 @@ def plan_test_upload(txt_parts, snapshot_parts, payload_parts=()):
     payloads, error = _plan_payloads(payload_parts, True, by_case, [p for p, _ in files])
     if error:
         return None, error
-    return {"cases": sorted(by_case), "files": setup_root + files + payloads}, None
+    return {"cases": case_order.sort_cases(by_case), "files": files + payloads}, None
 
 
 def _setup_log_url(run, run_dir, log, device_id=None):
@@ -2816,7 +2812,7 @@ def get_case_summary(run):
     meta = get_run_metadata(run) or {}
     queued = [c for c in (meta.get("cases") or []) if isinstance(c, str) and c]
     order = list(queued)
-    for case in sorted(per_case):
+    for case in case_order.sort_cases(per_case):
         if case not in order:
             order.append(case)
 
@@ -3057,9 +3053,8 @@ TEST_SOURCE_MAX_BYTES = 256 * 1024
 
 def get_test_source(run_dir, test_name, case=None):
     """The .txt files a test ran from, as the runner saved them under
-    <run>/tests/[<case>/]: {test_file, test, instruction, setup}.
-    ``instruction`` is the case's INSTRUCTION.txt, ``setup`` the run's
-    SETUP.txt (multi-case runs), each None when missing. Returns None when the run has no
+    <run>/tests/[<case>/]: {test_file, test, instruction}. ``instruction`` is
+    the case's INSTRUCTION.txt or None. Returns None when the run has no
     saved copy (runs from before the runner saved them)."""
     root = run_dir / "tests"
     stem = test_name
@@ -3081,13 +3076,11 @@ def get_test_source(run_dir, test_name, case=None):
             return f.read(TEST_SOURCE_MAX_BYTES)
 
     instruction = root / "INSTRUCTION.txt"
-    setup = run_dir / "tests" / "SETUP.txt"
     try:
         return {
             "test_file": test_path.name,
             "test": read(test_path),
             "instruction": read(instruction) if instruction.is_file() else None,
-            "setup": read(setup) if case and setup.is_file() else None,
         }
     except OSError:
         return None

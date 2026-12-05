@@ -171,14 +171,6 @@ def case_parts(case_dirs, payloads_by_case):
     `snapshots` parts <case>/snapshots/..., payload files `payloads` parts
     <case>/<rel>."""
     files = []
-    if case_dirs:
-        # mt-tests/SETUP.txt: the run-wide suite order plus the run-wide
-        # header defaults (DEVICE, REINSTALL_APP, CLEAR_DATA, MODE), staged at
-        # the tests root. Sent for one picked case too: its DEVICE lines may
-        # live only there.
-        setup = case_dirs[0].parent / "SETUP.txt"
-        if setup.is_file():
-            files.append(("tests", "SETUP.txt", setup.read_bytes()))
     for case_dir in case_dirs:
         for txt in sorted(case_dir.glob("*.txt")):
             files.append(("tests", f"{case_dir.name}/{txt.name}", txt.read_bytes()))
