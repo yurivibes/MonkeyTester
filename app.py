@@ -4529,16 +4529,24 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
             # Settings → Device Plugins: add/remove/edit device-plugin
             # registrations (config.json `plugins`).
             self.handle_plugin_config()
-        elif parsed.path.startswith("/api/config/plugins/") and (
-                parsed.path.endswith("/device-config") or parsed.path.endswith("/device-job")):
-            # A device_config plugin's Configure panel: build defaults
-            # (POST /config) and board operations (POST /jobs).
+        elif parsed.path.startswith("/api/config/plugins/") and parsed.path.endswith("/device-config"):
+            # Read only: the device config is saved by Build & Flash
+            # (POST .../device-job), there is nothing to POST here.
+            self._body()  # drain it, so keep-alive stays in step
+            self.send_response(405)
+            self.send_header("Allow", "GET")
+            self.send_header("Content-Type", "application/json")
+            self.add_cors_headers()
+            self.end_headers()
+            self.wfile.write(json.dumps({
+                "error": "device-config is read only; Build & Flash saves (POST .../device-job)",
+                "code": "method_not_allowed"}).encode())
+        elif parsed.path.startswith("/api/config/plugins/") and parsed.path.endswith("/device-job"):
+            # A device_config plugin's Configure panel: Build & Flash
+            # (the plugin's POST /jobs, action flash only).
             rest = parsed.path[len("/api/config/plugins/"):]
             if self._admin_required():
-                if rest.endswith("/device-config"):
-                    self.handle_device_config_post(unquote(rest[:-len("/device-config")]))
-                else:
-                    self.handle_device_job_post(unquote(rest[:-len("/device-job")]))
+                self.handle_device_job_post(unquote(rest[:-len("/device-job")]))
         elif parsed.path.startswith("/api/config/plugins/") and parsed.path.endswith("/config"):
             # A device plugin's Configure panel (Name section): rename.
             if self._admin_required():
@@ -5751,12 +5759,12 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
         self.send_json(out)
 
     # ── Device config (Configure panel of a device_config plugin) ──
-    # /api/config/plugins/<row>/device-config (GET/POST) and .../device-job
-    # (POST, then GET .../device-job/<id>). Admins only. The row resolves to
+    # GET /api/config/plugins/<row>/device-config, POST .../device-job (Build
+    # & Flash), then GET .../device-job/<id>. Admins only. The row resolves to
     # its registered address and pairing token here; every plugin call is in
-    # plugin_client (device_config, device_config_save, device_job_start,
-    # device_job_get), which also refuses actions other than config/reboot/
-    # flash and drops any password value from what comes back.
+    # plugin_client (device_config, device_job_start, device_job_get), which
+    # also refuses every action but flash and drops any password value from
+    # what comes back. POST .../device-config is 405 (see do_POST).
 
     def _send_device_plugin_error(self, e):
         """A PluginError from a device-config relay: 400/404/409 keep their
@@ -5815,18 +5823,10 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
         /config (10 s: it reads every board live), no password value."""
         self._device_config_call(row, lambda pc, c: pc.device_config(c))
 
-    def handle_device_config_post(self, row):
-        """POST /api/config/plugins/<row>/device-config {"build_defaults":
-        {...}} → the plugin's POST /config; the reply is its new GET /config."""
-        data = self._read_json_body()
-        if data is None:
-            return
-        self._device_config_call(row, lambda pc, c: pc.device_config_save(c, data))
-
     def handle_device_job_post(self, row):
         """POST /api/config/plugins/<row>/device-job {device, action, params,
-        timeout_ms} → the plugin's POST /jobs; only config, reboot and flash
-        (400 otherwise, checked before the plugin is called). → {job}."""
+        timeout_ms} → the plugin's POST /jobs; only flash (400 otherwise,
+        checked before the plugin is called). → {job}."""
         data = self._read_json_body()
         if data is None:
             return

@@ -96,32 +96,25 @@
     width: 100%; max-width: 480px; background: var(--card); border: 1px solid var(--border);
     color: var(--text); padding: 8px 12px; font-size: 0.9rem;
 }
-/* Device-config section (device_config plugins: build defaults + boards). */
+/* Device-config section (device_config plugins): board picker, the fields, Build & Flash. */
 .plugin-configure.open.wide { max-width: 820px; }
 .plugin-configure .dc-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .plugin-configure .dc-small { padding: 3px 10px; font-size: 0.8rem; }
-.plugin-configure .dc-block { margin-top: 10px; }
-.plugin-configure .dc-sub { font-family: var(--mono); font-size: 0.75rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted); margin: 12px 0 6px; }
-.plugin-configure .dc-intro { margin-bottom: 8px; }
-.plugin-configure .dc-grid { display: grid; grid-template-columns: minmax(120px, 170px) minmax(0, 1fr); gap: 8px 12px; align-items: start; max-width: 640px; }
-.plugin-configure .dc-label { font-size: 0.85rem; padding-top: 8px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.plugin-configure .dc-grid { display: grid; grid-template-columns: minmax(120px, 170px) minmax(0, 1fr); gap: 8px 12px; align-items: start; max-width: 640px; margin-top: 10px; }
+.plugin-configure .dc-label { font-size: 0.85rem; padding-top: 8px; }
 .plugin-configure .dc-field input[type="text"], .plugin-configure .dc-field input[type="password"] { max-width: none; padding: 6px 10px; font-family: var(--mono); font-size: 0.85rem; }
-.plugin-configure .dc-field input[disabled] { opacity: 0.6; }
+.plugin-configure .dc-field select.dc-board { width: 100%; padding: 6px 8px; font-family: var(--mono); font-size: 0.85rem; }
 .plugin-configure .dc-field .hint { margin-top: 2px; }
 .plugin-configure .dc-check { display: inline-flex; gap: 6px; align-items: center; font-size: 0.8rem; margin-top: 4px; cursor: pointer; }
 .plugin-configure .dc-check input { width: auto; }
-/* Neutral (not the accent, not a status colour): "set on board" is information. */
-.plugin-configure .dc-tag { font-family: var(--mono); font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.04em; padding: 1px 6px; border: 1px solid var(--border-strong); color: var(--text); }
-.plugin-configure .dc-badge { font-family: var(--mono); font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.04em; padding: 2px 8px; border: 1px solid var(--warn); color: var(--warn); background: transparent; }
-.plugin-configure .dc-board { border: 1px solid var(--border); background: var(--card); padding: 12px 14px; margin-bottom: 12px; }
-.plugin-configure .dc-board-head { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 10px; }
-.plugin-configure .dc-board-name { font-weight: 700; }
-.plugin-configure .dc-board-head code { font-family: var(--mono); font-size: 0.78rem; color: var(--text-muted); }
-.plugin-configure .dc-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
+/* Greyed while a Build & Flash runs (every field, the pickers, the button). */
+.plugin-configure #deviceConfigSection input:disabled, .plugin-configure #deviceConfigSection select:disabled { opacity: 0.55; cursor: not-allowed; }
+.plugin-configure .dc-check:has(input:disabled) { opacity: 0.55; cursor: not-allowed; }
+.plugin-configure .dc-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
 .plugin-configure .dc-actions button { padding: 6px 12px; white-space: nowrap; }
 .plugin-configure select.dc-variant { width: auto; padding: 6px 8px; font-family: var(--mono); font-size: 0.8rem; }
 .plugin-configure .dc-error { font-size: 0.85rem; color: var(--fail); margin: 6px 0; }
-.plugin-configure .dc-job { margin: 6px 0 0; min-height: 0; }
+.plugin-configure .dc-job { margin: 0; min-height: 0; flex: 1 1 220px; }
 .plugin-warn { font-size: 0.8rem; color: var(--fail); margin-top: 8px; }
 .plugin-warn.hidden { display: none; }
 
@@ -908,7 +901,8 @@ function closePluginConfigure() {
     deviceConfig.gen += 1;  // drop late device-config replies for this panel
     deviceConfig.data = null;
     deviceConfig.key = "";
-    deviceConfig.status = {};
+    deviceConfig.status = null;
+    deviceConfig.board = "";
     staged = {};
     const panel = document.getElementById("pluginConfigure");
     if (panel) panel.classList.remove("wide");
@@ -1259,19 +1253,20 @@ async function saveDeviceName() {
 // ── Device-config section (device_config plugins, PLUGIN_API.md "Device config") ──
 // Shown in a device plugin's Configure panel when its GET /config says
 // device_config: true (the ESP32-SERVER plugin). Everything goes through the
-// viewer: GET/POST /api/config/plugins/<row>/device-config (the plugin's
-// /config) and POST .../device-job + GET .../device-job/<id> (the plugin's
-// job API; only config, reboot and flash are relayed). Two parts:
-//   Build defaults — the settings baked in when the plugin builds firmware;
-//     Save posts only the changed keys {"build_defaults": {...}}.
-//   Boards — one card per board with its effective values; keys saved on the
-//     board carry a "set on board" tag, pending_reboot a "reboot pending"
-//     badge, and a board error replaces the form. Save to board / Reset to
-//     flashed / Reboot / Build & flash run as jobs; the card shows the job
-//     until it ends, then its result or error, and the section reloads.
-// The password is write-only everywhere: the field starts blank (= unchanged),
-// "Clear password" sends "" (open network), and no password value is ever
-// put into the page (the viewer drops it from every relayed reply too).
+// viewer: GET /api/config/plugins/<row>/device-config (the plugin's /config,
+// read only) and POST .../device-job + GET .../device-job/<id> (the plugin's
+// job API; only flash is relayed). ONE section:
+//   Board picker (boards[]) — the six fields start with the values the
+//   selected board is running (its `config`); an unreadable board leaves them
+//   empty but editable, with a hint. No board → a message, nothing editable.
+//   Build & Flash (+ variant picker) is the only save: it posts a flash job
+//   with every field value; while it runs every input, the checkbox, both
+//   pickers and the button are disabled; at the end the status line shows the
+//   result or error and the section reloads from the board.
+// The password is write-only: the field starts blank (= keep the password
+// from the last flash, so wifi_password is left out), "Open network" sends
+// "", and no password value is ever put into the page (the viewer drops it
+// from every relayed reply too).
 // Values go in via .value / .textContent, never into HTML strings.
 const DEVICE_SETTINGS = [
     { key: "wifi_ssid", label: "Wi-Fi network" },
@@ -1284,9 +1279,10 @@ const DEVICE_SETTINGS = [
 const DEVICE_JOB_TERMINAL = ["passed", "failed", "timeout", "error", "cancelled"];
 const FLASH_TIMEOUT_MS = 900000;
 // gen: bumped when the panel closes or reloads, so late replies are dropped.
-// status: {mac: {text, type}} — the last job line per card, kept across reloads.
-// running: {mac: action} — cards with a job in flight (their buttons stay off).
-const deviceConfig = { gen: 0, key: "", data: null, status: {}, running: {} };
+// board: the selected board's MAC (kept across reloads).
+// status: {text, type} — the last job line, kept across reloads.
+// running: the key of the plugin whose Build & Flash is in flight, else "".
+const deviceConfig = { gen: 0, key: "", data: null, board: "", status: null, running: "" };
 
 function dcUrl(key, suffix) {
     return "/api/config/plugins/" + encodeURIComponent(key) + suffix;
@@ -1306,10 +1302,11 @@ function dcEl(tag, props, children) {
     return el;
 }
 
-async function loadDeviceConfig(key, keepStatus) {
+async function loadDeviceConfig(key) {
     const section = document.getElementById("deviceConfigSection");
     if (!section) return;
     const gen = ++deviceConfig.gen;
+    if (deviceConfig.key !== key) { deviceConfig.board = ""; deviceConfig.status = null; }
     deviceConfig.key = key;
     if (!deviceConfig.data) section.replaceChildren(dcEl("div", { className: "hint", text: "Reading the boards\u2026" }));
     let data;
@@ -1329,28 +1326,7 @@ async function loadDeviceConfig(key, keepStatus) {
     }
     if (gen !== deviceConfig.gen) return;  // closed or reloaded meanwhile
     deviceConfig.data = data;
-    renderDeviceConfig(key, data, keepStatus);
-}
-
-function renderDeviceConfig(key, data, keepStatus) {
-    const section = document.getElementById("deviceConfigSection");
-    if (!section) return;
-    const head = dcEl("div", { className: "panel-section-head dc-head" }, [
-        dcEl("span", { text: "Board network settings" }),
-        dcEl("button", { className: "btn-secondary dc-small", type: "button", id: "dcReload", text: "Reload",
-                         onclick: () => loadDeviceConfig(key, true) })]);
-    const defaultsStatus = keepStatus ? (document.getElementById("dcDefaultsStatus") || {}).textContent || "" : "";
-    const defaultsType = keepStatus ? ((document.getElementById("dcDefaultsStatus") || {}).dataset || {}).type || "" : "";
-    section.replaceChildren(head, buildDefaultsForm(key, data), boardsList(key, data));
-    if (defaultsStatus) dcSetStatus("dcDefaultsStatus", defaultsStatus, defaultsType);
-}
-
-function dcSetStatus(id, text, type) {
-    const el = document.getElementById(id);
-    if (!el) return;
-    el.textContent = text;
-    el.dataset.type = type || "";
-    el.className = "settings-status " + (type || "");
+    renderDeviceConfig(key, data);
 }
 
 function settingKeys(data) {
@@ -1358,193 +1334,146 @@ function settingKeys(data) {
     return DEVICE_SETTINGS.filter(s => !listed || listed.includes(s.key));
 }
 
-// One labelled field. `values` are the shown values, `tags` the keys saved on
-// the board, `flashed` the build values (a differing one is hinted).
-function settingField(prefix, s, values, opts) {
-    opts = opts || {};
-    const id = prefix + "_" + s.key;
-    const label = dcEl("label", { htmlFor: id, className: "dc-label" }, [document.createTextNode(s.label)]);
-    if (opts.tags && opts.tags.includes(s.key)) label.appendChild(dcEl("span", { className: "dc-tag", text: "set on board" }));
-    let input;
-    const cell = dcEl("div", { className: "dc-field" });
-    if (s.password) {
-        input = dcEl("input", { type: "password", id, autocomplete: "new-password", spellcheck: "false",
-                                dataset: { key: s.key },
-                                placeholder: opts.passwordSet ? "Saved \u2014 type to replace" : "Not set (open network) \u2014 type to set" });
-        const clear = dcEl("input", { type: "checkbox", id: id + "_clear", dataset: { key: s.key, clear: "1" } });
-        cell.append(input, dcEl("div", { className: "hint", text: "Blank = unchanged. "
-            + (opts.passwordSet ? "A password is saved." : "No password saved.") }),
-            dcEl("label", { className: "dc-check", htmlFor: id + "_clear" },
-                 [clear, document.createTextNode(" Clear password (open network)")]));
-        clear.addEventListener("change", () => { input.disabled = clear.checked; if (clear.checked) input.value = ""; });
-    } else {
-        input = dcEl("input", { type: "text", id, autocomplete: "off", spellcheck: "false", dataset: { key: s.key } });
-        input.value = values && values[s.key] != null ? String(values[s.key]) : "";
-        input.dataset.saved = input.value;
-        cell.appendChild(input);
-        const hints = [];
-        if (s.hint) hints.push(s.hint);
-        if (opts.flashed && opts.flashed[s.key] != null && String(opts.flashed[s.key]) !== input.value)
-            hints.push("flashed: " + String(opts.flashed[s.key] || "(empty)"));
-        if (hints.length) cell.appendChild(dcEl("div", { className: "hint", text: hints.join(" \u00b7 ") }));
-    }
-    return [label, cell];
+function dcBoards(data) {
+    return (Array.isArray(data.boards) ? data.boards : []).filter(b => b && b.mac);
 }
 
-// The changed keys of a form: text fields that differ from their saved value,
-// the password only when typed (or cleared). `all` = every text field.
-function formChanges(form, all) {
-    const out = {};
-    for (const inp of form.querySelectorAll("input[data-key]")) {
-        const key = inp.dataset.key;
-        if (inp.dataset.clear) { if (inp.checked) out[key] = ""; continue; }
-        if (inp.type === "password") { if (!inp.disabled && inp.value) out[key] = inp.value; continue; }
-        const v = inp.value.trim();
-        if (all || v !== inp.dataset.saved) out[key] = v;
-    }
-    return out;
-}
-
-function buildDefaultsForm(key, data) {
-    const defaults = data.build_defaults || {};
-    const form = dcEl("div", { className: "dc-block", id: "dcDefaults" });
-    form.appendChild(dcEl("div", { className: "dc-sub", text: "Build defaults" }));
-    form.appendChild(dcEl("div", { className: "hint dc-intro",
-        text: "Baked into the firmware when this plugin builds and flashes a board (Build & flash). "
-            + "Unset keys use the firmware\u2019s own defaults." }));
-    const grid = dcEl("div", { className: "dc-grid" });
-    for (const s of settingKeys(data))
-        grid.append(...settingField("dcDef", s, defaults, { passwordSet: !!defaults.password_set }));
-    form.appendChild(grid);
-    const save = dcEl("button", { className: "btn-secondary save-btn", type: "button", id: "dcDefaultsSave",
-                                  text: "Save build defaults", disabled: true });
-    form.appendChild(dcEl("div", { className: "inline-row dc-actions" }, [save]));
-    form.appendChild(dcEl("div", { className: "settings-status", id: "dcDefaultsStatus" }));
-    const dirty = () => { save.disabled = !Object.keys(formChanges(form)).length; };
-    form.addEventListener("input", dirty);
-    form.addEventListener("change", dirty);
-    save.addEventListener("click", async () => {
-        const changes = formChanges(form);
-        if (!Object.keys(changes).length) return;
-        save.disabled = true;
-        dcSetStatus("dcDefaultsStatus", "Saving\u2026", "");
-        try {
-            const out = await postJSON(dcUrl(key, "/device-config"), { build_defaults: changes });
-            if (deviceConfig.key !== key || !document.getElementById("deviceConfigSection")) return;
-            deviceConfig.data = out;
-            renderDeviceConfig(key, out);
-            dcSetStatus("dcDefaultsStatus", "Build defaults saved.", "saved");
-        } catch (e) {
-            dcSetStatus("dcDefaultsStatus", "Not saved: " + e.message, "error");
-            dirty();
-        }
-    });
-    return form;
+function boardLabel(b) {
+    const extra = [b.chip, b.mac].filter(Boolean).map(String).join(", ");
+    return String(b.device || b.chip || "board") + (extra ? " (" + extra + ")" : "") + (b.fake ? " \u2014 fake" : "");
 }
 
 const BOARD_ERRORS = {
-    no_answer: "The board didn\u2019t answer (is it powered and running the test firmware?).",
-    proto_too_old: "The board\u2019s firmware is too old for run-time config: Build & flash updates it.",
-    busy: "The board is busy (a flash or reset is running); Reload in a moment.",
+    no_answer: "The board didn\u2019t answer",
+    no_mt_control: "The board runs a build without MonkeyTester control (e.g. a release build)",
+    busy: "The board is busy (a flash or reset is running)",
 };
 
-function boardsList(key, data) {
-    const wrap = dcEl("div", { className: "dc-block", id: "dcBoards" });
-    wrap.appendChild(dcEl("div", { className: "dc-sub", text: "Boards" }));
-    const boards = Array.isArray(data.boards) ? data.boards : [];
+function renderDeviceConfig(key, data) {
+    const section = document.getElementById("deviceConfigSection");
+    if (!section) return;
+    const reload = dcEl("button", { className: "btn-secondary dc-small", type: "button", id: "dcReload",
+                                    text: "Reload", onclick: () => loadDeviceConfig(key) });
+    const head = dcEl("div", { className: "panel-section-head dc-head" }, [
+        dcEl("span", { text: "Board network settings" }), reload]);
+    const boards = dcBoards(data);
     if (!boards.length) {
-        wrap.appendChild(dcEl("div", { className: "hint", text: "No boards connected to this plugin." }));
-        return wrap;
+        section.replaceChildren(head, dcEl("div", { className: "hint", id: "dcNoBoard",
+            text: "No board is connected to this plugin, so there is nothing to configure." }));
+        setDeviceBusy(deviceConfig.running === key);
+        return;
     }
-    boards.forEach((b, i) => wrap.appendChild(boardCard(key, data, b, i)));
-    return wrap;
-}
-
-function boardCard(key, data, b, index) {
-    const mac = String(b.mac || "");
-    const card = dcEl("div", { className: "dc-board", dataset: { mac } });
-    const title = dcEl("div", { className: "dc-board-head" }, [
-        dcEl("span", { className: "dc-board-name", text: String(b.device || b.chip || "board") }),
-        dcEl("code", { text: [b.chip, mac, b.port].filter(Boolean).map(String).join(" \u00b7 ") })]);
-    if (b.pending_reboot) title.appendChild(dcEl("span", { className: "dc-badge", text: "reboot pending" }));
-    card.appendChild(title);
-    const prefix = "dcBoard" + index;
-    let form = null;
-    if (b.error || !b.config) {
-        card.appendChild(dcEl("div", { className: "dc-error", role: "alert",
-            text: BOARD_ERRORS[b.error] || ("Can\u2019t read this board: " + String(b.error || "no config")) }));
-    } else {
-        form = dcEl("div", { className: "dc-grid" });
-        for (const s of settingKeys(data))
-            form.append(...settingField(prefix, s, b.config, { tags: b.board || [], flashed: b.build || null,
-                                                               passwordSet: !!b.password_set }));
-        card.appendChild(form);
-    }
-    const busy = !!deviceConfig.running[mac];
-    const btn = (act, text, extra) => dcEl("button", Object.assign({ className: "btn-secondary", type: "button",
-        dataset: { dcAct: act }, text, disabled: busy }, extra || {}));
-    const actions = dcEl("div", { className: "dc-actions dc-board-actions" });
-    let saveBtn = null;
-    if (form) {
-        saveBtn = btn("save", "Save to board", { className: "btn-secondary save-btn", disabled: true });
-        actions.append(saveBtn, btn("reset", "Reset to flashed"));
-    }
-    actions.appendChild(btn("reboot", "Reboot"));
-    const variants = Array.isArray(data.variants) && data.variants.length ? data.variants : ["release-test"];
-    const variant = dcEl("select", { className: "dc-variant", id: prefix + "_variant", disabled: busy,
-                                     "aria-label": "Firmware variant to build" });
-    for (const v of variants) variant.appendChild(dcEl("option", { value: String(v), text: String(v) }));
-    actions.append(btn("flash", "Build & flash"), variant);
-    card.appendChild(actions);
-    card.appendChild(dcEl("div", { className: "hint", text: form
-        ? "Save to board and Reset to flashed reboot the board. Build & flash builds the bundled firmware "
-          + "with this card\u2019s values (a blank password uses the build default)."
-        : "Build & flash builds the bundled firmware with the build defaults above." }));
-    const status = dcEl("div", { className: "settings-status dc-job", role: "status", id: prefix + "_status" });
-    const last = deviceConfig.status[mac];
-    if (last) { status.textContent = last.text; status.className = "settings-status dc-job " + (last.type || ""); }
-    card.appendChild(status);
-    if (form && saveBtn) {
-        const dirty = () => { saveBtn.disabled = !!deviceConfig.running[mac] || !Object.keys(formChanges(form)).length; };
-        form.addEventListener("input", dirty);
-        form.addEventListener("change", dirty);
-    }
-    actions.addEventListener("click", ev => {
-        const t = ev.target.closest("button[data-dc-act]");
-        if (!t || t.disabled) return;
-        const act = t.dataset.dcAct;
-        if (act === "save") {
-            const changes = form ? formChanges(form) : {};
-            if (!Object.keys(changes).length) return;
-            runBoardJob(key, mac, "config", changes, "Saving to the board and rebooting\u2026");
-        } else if (act === "reset") {
-            runBoardJob(key, mac, "config", { reset: true }, "Resetting to the flashed values and rebooting\u2026");
-        } else if (act === "reboot") {
-            runBoardJob(key, mac, "reboot", {}, "Rebooting\u2026");
-        } else if (act === "flash") {
-            const params = form ? formChanges(form, true) : {};
-            params.variant = variant.value || "release-test";
-            runBoardJob(key, mac, "flash", params, "Building/flashing\u2026 (this can take several minutes)",
-                        FLASH_TIMEOUT_MS);
+    if (!boards.some(b => String(b.mac) === deviceConfig.board)) deviceConfig.board = String(boards[0].mac);
+    const grid = dcEl("div", { className: "dc-grid", id: "dcForm" });
+    // Board picker.
+    const picker = dcEl("select", { className: "dc-board", id: "dcBoard" });
+    for (const b of boards) picker.appendChild(dcEl("option", { value: String(b.mac), text: boardLabel(b) }));
+    picker.value = deviceConfig.board;
+    const boardHint = dcEl("div", { className: "hint dc-error", id: "dcBoardHint", role: "alert", hidden: true });
+    grid.append(dcEl("label", { htmlFor: "dcBoard", className: "dc-label", text: "Board" }),
+                dcEl("div", { className: "dc-field" }, [picker, boardHint]));
+    // The six fields.
+    for (const s of settingKeys(data)) {
+        const id = "dc_" + s.key;
+        const cell = dcEl("div", { className: "dc-field" });
+        if (s.password) {
+            const input = dcEl("input", { type: "password", id, autocomplete: "new-password", spellcheck: "false",
+                                          dataset: { key: s.key } });
+            const open = dcEl("input", { type: "checkbox", id: "dcOpenNetwork" });
+            open.addEventListener("change", () => {
+                if (open.checked) input.value = "";
+                input.disabled = open.checked || deviceConfig.running === key;
+            });
+            cell.append(input,
+                dcEl("div", { className: "hint", text: "blank = keep the password from the last flash" }),
+                dcEl("label", { className: "dc-check", htmlFor: "dcOpenNetwork" },
+                     [open, document.createTextNode(" Open network (no password)")]));
+        } else {
+            cell.appendChild(dcEl("input", { type: "text", id, autocomplete: "off", spellcheck: "false",
+                                             dataset: { key: s.key } }));
+            if (s.hint) cell.appendChild(dcEl("div", { className: "hint", text: s.hint }));
         }
-    });
-    return card;
-}
-
-function setBoardStatus(mac, text, type) {
-    deviceConfig.status[mac] = { text, type };
-    const card = Array.from(document.querySelectorAll("#dcBoards .dc-board")).find(c => c.dataset.mac === mac);
-    const el = card && card.querySelector(".dc-job");
-    if (el) { el.textContent = text; el.className = "settings-status dc-job " + (type || ""); }
-}
-
-function setBoardBusy(mac, busy) {
-    const card = Array.from(document.querySelectorAll("#dcBoards .dc-board")).find(c => c.dataset.mac === mac);
-    if (!card) return;
-    for (const el of card.querySelectorAll(".dc-board-actions button, .dc-board-actions select")) {
-        if (busy) el.disabled = true;
-        else if (el.dataset.dcAct !== "save") el.disabled = false;
+        grid.append(dcEl("label", { htmlFor: id, className: "dc-label", text: s.label }), cell);
     }
+    // Build & Flash + variant picker + status line.
+    const flash = dcEl("button", { className: "btn-secondary", type: "button", id: "dcFlash", text: "Build & Flash" });
+    const variants = Array.isArray(data.variants) && data.variants.length ? data.variants : ["release-test"];
+    const variant = dcEl("select", { className: "dc-variant", id: "dcVariant", "aria-label": "Firmware variant to build" });
+    for (const v of variants) variant.appendChild(dcEl("option", { value: String(v), text: String(v) }));
+    const status = dcEl("div", { className: "settings-status dc-job", role: "status", id: "dcStatus" });
+    const actions = dcEl("div", { className: "dc-actions" }, [flash, variant, status]);
+    section.replaceChildren(head,
+        dcEl("div", { className: "hint", text: "The fields show what the selected board is running. "
+            + "Build & Flash builds the firmware with these values and flashes the board." }),
+        grid, actions);
+    if (deviceConfig.status) setDeviceStatus(deviceConfig.status.text, deviceConfig.status.type);
+    picker.addEventListener("change", () => { deviceConfig.board = picker.value; fillBoardFields(data); });
+    flash.addEventListener("click", () => runFlash(key, data));
+    fillBoardFields(data);
+    setDeviceBusy(deviceConfig.running === key);
+}
+
+// The fields from the selected board's running values (`config`); an
+// unreadable board empties them (still editable) and says why.
+function fillBoardFields(data) {
+    const b = dcBoards(data).find(x => String(x.mac) === deviceConfig.board) || {};
+    const config = b.config && typeof b.config === "object" && !b.error ? b.config : null;
+    for (const inp of document.querySelectorAll("#dcForm input[data-key]")) {
+        if (inp.type === "password") { inp.value = ""; continue; }
+        const v = config ? config[inp.dataset.key] : null;
+        inp.value = v == null ? "" : String(v);
+    }
+    const open = document.getElementById("dcOpenNetwork");
+    if (open) { open.checked = false; open.dispatchEvent(new Event("change")); }
+    const hint = document.getElementById("dcBoardHint");
+    if (hint) {
+        const err = b.error ? String(b.error) : (config ? "" : "no config");
+        hint.hidden = !err;
+        hint.textContent = err ? (BOARD_ERRORS[err] || "Can\u2019t read this board (" + err + ")")
+            + ": its running values can\u2019t be read. The fields start empty; fill them in to flash it." : "";
+    }
+    const pw = document.getElementById("dc_wifi_password");
+    if (pw) pw.placeholder = config && b.password_set === true ? "the board has a password \u2014 type to replace"
+        : config && b.password_set === false ? "the board has no password \u2014 type to set" : "";
+}
+
+function setDeviceStatus(text, type) {
+    if (text != null) deviceConfig.status = { text, type: type || "" };
+    const el = document.getElementById("dcStatus");
+    if (el && deviceConfig.status) {
+        el.textContent = deviceConfig.status.text;
+        el.className = "settings-status dc-job " + deviceConfig.status.type;
+    }
+}
+
+// While a Build & Flash runs: every input, the checkbox, both pickers, the
+// button and Reload are disabled (greyed). Afterwards the section reloads.
+function setDeviceBusy(busy) {
+    const section = document.getElementById("deviceConfigSection");
+    if (!section) return;
+    for (const el of section.querySelectorAll("input, select, button")) el.disabled = !!busy;
+    if (!busy) {
+        const open = document.getElementById("dcOpenNetwork");
+        const pw = document.getElementById("dc_wifi_password");
+        if (open && pw) pw.disabled = open.checked;
+    }
+}
+
+// The flash params: all five text values, the password only when typed ("" when
+// "Open network" is ticked), and the variant. Never firmware_dir.
+function flashParams() {
+    const params = {};
+    for (const inp of document.querySelectorAll("#dcForm input[data-key]")) {
+        if (inp.type === "password") continue;
+        params[inp.dataset.key] = inp.value.trim();
+    }
+    const open = document.getElementById("dcOpenNetwork");
+    const pw = document.getElementById("dc_wifi_password");
+    if (open && open.checked) params.wifi_password = "";
+    else if (pw && pw.value) params.wifi_password = pw.value;
+    const variant = document.getElementById("dcVariant");
+    params.variant = (variant && variant.value) || "release-test";
+    return params;
 }
 
 // A finished job in one line: the result's message / summary, else the error.
@@ -1555,44 +1484,53 @@ function jobSummary(job) {
         let detail = "";
         if (r && typeof r === "object") {
             if (r.message) detail = String(r.message);
-            else if (r.firmware_dir) detail = "flashed " + String(r.firmware_dir);
             else if (r.config && r.config.ip) detail = "IP " + String(r.config.ip);
         } else if (typeof r === "string") detail = r;
-        return "Done" + (detail ? ": " + detail : ".");
+        return "Flashed" + (detail ? ": " + detail : ".");
     }
     const err = job.error;
     const msg = err && typeof err === "object" ? (err.code ? err.code + ": " : "") + (err.message || "")
         : String(err || "");
-    return "Job " + (state || "ended") + (msg ? " \u2014 " + msg : ".");
+    return "Build & Flash " + (state || "ended") + (msg ? " \u2014 " + msg : ".");
 }
 
-async function runBoardJob(key, mac, action, params, runningText, timeoutMs) {
-    if (deviceConfig.running[mac]) return;
-    deviceConfig.running[mac] = action;
-    setBoardBusy(mac, true);
-    setBoardStatus(mac, runningText, "");
-    const body = { device: mac, action, params };
-    if (timeoutMs) body.timeout_ms = timeoutMs;
+// The running job in one line: its state and its last log line, if any.
+function jobProgress(job) {
+    const log = Array.isArray(job.log) ? job.log : [];
+    const last = log.length ? log[log.length - 1] : null;
+    const line = last && typeof last === "object" ? String(last.message || last.msg || last.line || "")
+        : (last != null ? String(last) : "");
+    return "Build & Flash " + String(job.state || "running") + "\u2026" + (line ? " " + line : "");
+}
+
+async function runFlash(key, data) {
+    if (deviceConfig.running || !deviceConfig.board) return;
+    const mac = deviceConfig.board;
+    const body = { device: mac, action: "flash", params: flashParams(), timeout_ms: FLASH_TIMEOUT_MS };
+    deviceConfig.running = key;
+    setDeviceBusy(true);
+    setDeviceStatus("Build & Flash starting\u2026 (building can take several minutes)", "");
     let job;
     try {
         job = (await postJSON(dcUrl(key, "/device-job"), body)).job || {};
         while (!DEVICE_JOB_TERMINAL.includes(job.state)) {
             if (deviceConfig.key !== key || !document.getElementById("deviceConfigSection")) return;
+            setDeviceStatus(jobProgress(job), "");
             const res = await fetch(dcUrl(key, "/device-job/" + encodeURIComponent(job.id)));
             const out = await res.json().catch(() => ({}));
             if (!res.ok) throw new Error(errorText(out, res.status));
             job = out;
         }
-        setBoardStatus(mac, jobSummary(job), job.state === "passed" ? "saved" : "error");
+        setDeviceStatus(jobSummary(job), job.state === "passed" ? "saved" : "error");
     } catch (e) {
-        setBoardStatus(mac, "Failed: " + e.message, "error");
+        setDeviceStatus("Build & Flash failed: " + e.message, "error");
     } finally {
-        delete deviceConfig.running[mac];
-        setBoardBusy(mac, false);
+        deviceConfig.running = "";
+        setDeviceBusy(false);
     }
-    // After any job: re-read the boards (new values, pending_reboot, errors).
+    // After the job: re-read the board (its new running values, or its error).
     if (deviceConfig.key === key && document.getElementById("deviceConfigSection"))
-        await loadDeviceConfig(key, true);
+        await loadDeviceConfig(key);
 }
 
 function managedPluginSection(url) {
