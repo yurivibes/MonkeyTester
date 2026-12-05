@@ -72,7 +72,7 @@ class ParserTests(unittest.TestCase):
 
     def test_a_case_needs_a_line_and_every_line_well_formed(self):
         self.assertEqual(dr.parse_device_lines([]), ([], dr.NO_DEVICE_LINE))
-        self.assertEqual(dr.NO_DEVICE_LINE, "INSTRUCTION.txt has no DEVICE line")
+        self.assertEqual(dr.NO_DEVICE_LINE, "no DEVICE line in INSTRUCTION.txt or SETUP.txt")
         reqs, error = dr.parse_device_lines(["ios, physical", "android, virtual = MT_Pixel"])
         self.assertIsNone(error)
         self.assertEqual([(r["platform"], r["kind"]) for r in reqs], [("ios", "physical"), ("android", "virtual")])
@@ -131,7 +131,7 @@ class MatchingTests(unittest.TestCase):
         self.assertEqual([dr.describe("onboarding", p) for p in problems],
                          ["onboarding: ios, virtual = iPhone 99 — not found on the Mobile Controller"])
         self.assertEqual([dr.describe("eula", p) for p in dr.case_problems([], ALL)],
-                         ["eula: INSTRUCTION.txt has no DEVICE line"])
+                         ["eula: no DEVICE line in INSTRUCTION.txt or SETUP.txt"])
         self.assertEqual(dr.case_problems(["ios, physical", "android, virtual"], ALL), [])
 
     def test_friendly_names_file(self):
@@ -192,7 +192,7 @@ class PlanTests(SchedulingCase):
         _, files = self.resolve()
         per_device, unavailable = core.plan_device_tests(files, [PHONE, IPHONE])
         reasons = {core.test_name_of(f): r for f, r in unavailable.items()}
-        self.assertEqual(reasons["a-none__01_a"], "INSTRUCTION.txt has no DEVICE line")
+        self.assertEqual(reasons["a-none__01_a"], "no DEVICE line in INSTRUCTION.txt or SETUP.txt")
         self.assertIn("malformed DEVICE line 'ios, sometimes'", reasons["b-bad__01_a"])
         self.assertEqual(reasons["c-named__01_a"],
                          "DEVICE ios, virtual = iPhone 99 — not found among this run's devices")
@@ -216,7 +216,7 @@ class RunDeviceTestsTests(SchedulingCase):
         make_case(self.cases, "c", "", ("1.txt",))
         args, files = self.resolve()
         by_name = {core.test_name_of(f): f for f in files}
-        unavailable = {by_name["a__1"]: "INSTRUCTION.txt has no DEVICE line",
+        unavailable = {by_name["a__1"]: "no DEVICE line in INSTRUCTION.txt or SETUP.txt",
                        by_name["c__1"]: "DEVICE ios, physical — no iOS physical device among this run's devices"}
         pending = core.PROJECT_ROOT / "pending_tests.json"
         with redirect_stdout(io.StringIO()), \
@@ -231,7 +231,7 @@ class RunDeviceTestsTests(SchedulingCase):
         self.assertEqual(statuses, {"a__1": "unavailable", "b__1": "failed", "b__2": "cancelled",
                                     "c__1": "unavailable"})
         result = json.loads((core.RESULTS_DIR / "a__1_result.json").read_text())
-        self.assertEqual((result["status"], result["error"]), ("UNAVAILABLE", "INSTRUCTION.txt has no DEVICE line"))
+        self.assertEqual((result["status"], result["error"]), ("UNAVAILABLE", "no DEVICE line in INSTRUCTION.txt or SETUP.txt"))
         meta = json.loads((core.PROJECT_ROOT / "run_metadata.json").read_text())
         self.assertEqual((meta["failed"], meta["cancelled"], meta["unavailable"], meta["total"]), (1, 1, 2, 3))
 
@@ -242,7 +242,7 @@ class RunDeviceTestsTests(SchedulingCase):
         with redirect_stdout(io.StringIO()), patch.object(core, "run_test") as run_test, \
                 patch.object(core, "check_visual_config"):
             result = core._run_device_tests(files, None, None, None, args, pending, [], None,
-                                            unavailable={files[0]: "INSTRUCTION.txt has no DEVICE line"})
+                                            unavailable={files[0]: "no DEVICE line in INSTRUCTION.txt or SETUP.txt"})
         run_test.assert_not_called()
         self.assertEqual(result, (0, 0, False))
 
@@ -338,7 +338,7 @@ class RunnerEndToEndTests(unittest.TestCase):
                              [("device_1", AVD["id"])])
             self.assertEqual((meta["unavailable"], meta["passed"], meta["failed"]), (3, 0, 0))
             results = {p.name: json.loads(p.read_text()) for p in (run / "devices" / "device_1" / "results").glob("*.json")}
-            self.assertEqual(results["a-none__01_a_result.json"]["error"], "INSTRUCTION.txt has no DEVICE line")
+            self.assertEqual(results["a-none__01_a_result.json"]["error"], "no DEVICE line in INSTRUCTION.txt or SETUP.txt")
             self.assertEqual(results["b-named__01_a_result.json"]["error"],
                              "DEVICE ios, virtual = iPhone 99 — not found among this run's devices")
             self.assertEqual(results["c-avd__01_a_result.json"]["error"],
@@ -377,7 +377,7 @@ class CasesPassthroughTests(BuildCase):
         self.assertEqual(status, 200, body)
         self.assertEqual(body["devices"], {"eula": ["ios, physical", "android, virtual = MT_Pixel"],
                                            "ios-eula": []})
-        self.assertEqual(body["requirements"]["ios-eula"], {"lines": [], "error": "INSTRUCTION.txt has no DEVICE line"})
+        self.assertEqual(body["requirements"]["ios-eula"], {"lines": [], "error": "no DEVICE line in INSTRUCTION.txt or SETUP.txt"})
         self.assertEqual([(r["platform"], r["kind"], r["names"]) for r in body["requirements"]["eula"]["lines"]],
                          [("ios", "physical", []), ("android", "virtual", ["MT_Pixel"])])
 

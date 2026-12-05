@@ -1705,14 +1705,17 @@ def resolve_run_targets(fields):
 def with_device_requirements(data):
     """A /api/builds/cases answer plus `requirements` {case: {lines, error}}:
     each case's DEVICE lines parsed by the runner's parser (lines =
-    [{raw, platform, kind, names}], error = no or a malformed line). Only
-    when the build plugin sent `devices`; without it the requirements are
-    unknown and the form neither preselects nor blocks."""
+    [{raw, platform, kind, names}], error = no or a malformed line). A case
+    without DEVICE lines of its own takes SETUP.txt's (`setup_devices`), the
+    runner's rule (case lines replace SETUP's, never merge). Only when the
+    build plugin sent `devices`; without it the requirements are unknown and
+    the form neither preselects nor blocks."""
     devices = data.get("devices")
     if isinstance(devices, dict):
+        setup = data.get("setup_devices") or []
         requirements = {}
         for case in data.get("cases") or []:
-            values = devices.get(case) or []
+            values = devices.get(case) or setup
             reqs, error = device_requirements.parse_device_lines(values)
             requirements[case] = {"lines": reqs, "error": error}
         data = {**data, "requirements": requirements}
@@ -3054,8 +3057,9 @@ TEST_SOURCE_MAX_BYTES = 256 * 1024
 
 def get_test_source(run_dir, test_name, case=None):
     """The .txt files a test ran from, as the runner saved them under
-    <run>/tests/[<case>/]: {test_file, test, instruction}. ``instruction`` is
-    the case's INSTRUCTION.txt or None. Returns None when the run has no
+    <run>/tests/[<case>/]: {test_file, test, instruction, setup}.
+    ``instruction`` is the case's INSTRUCTION.txt, ``setup`` the run's
+    SETUP.txt (multi-case runs), each None when missing. Returns None when the run has no
     saved copy (runs from before the runner saved them)."""
     root = run_dir / "tests"
     stem = test_name
@@ -3077,11 +3081,13 @@ def get_test_source(run_dir, test_name, case=None):
             return f.read(TEST_SOURCE_MAX_BYTES)
 
     instruction = root / "INSTRUCTION.txt"
+    setup = run_dir / "tests" / "SETUP.txt"
     try:
         return {
             "test_file": test_path.name,
             "test": read(test_path),
             "instruction": read(instruction) if instruction.is_file() else None,
+            "setup": read(setup) if case and setup.is_file() else None,
         }
     except OSError:
         return None

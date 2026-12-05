@@ -82,14 +82,16 @@ class ApiTestSourceTests(ServerCase):
         })
         data = self.get_json("/api/test/run_1/eula__01_a?device=device_1")
         self.assertEqual(data["test_source"], {
-            "test_file": "01_a.txt", "test": "AI: VERIFY <b>EULA</b>\n", "instruction": "MODE: once\n"})
+            "test_file": "01_a.txt", "test": "AI: VERIFY <b>EULA</b>\n", "instruction": "MODE: once\n",
+            "setup": None})
         self.assertNotIn("full_json", data)
 
     def test_single_case_without_instruction(self):
         self.result("results/a_result.json", test="a")
         write_tests(self.runs / "run_1", {"tests/a.txt": "SYSTEM: WAIT 1\n"})
         src = self.get_json("/api/test/run_1/a")["test_source"]
-        self.assertEqual(src, {"test_file": "a.txt", "test": "SYSTEM: WAIT 1\n", "instruction": None})
+        self.assertEqual(src, {"test_file": "a.txt", "test": "SYSTEM: WAIT 1\n", "instruction": None,
+                               "setup": None})
 
     def test_old_run_without_copy_has_no_source(self):
         self.result("results/a_result.json", test="a")

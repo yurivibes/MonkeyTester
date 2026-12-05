@@ -310,7 +310,7 @@ function unmetReason(req) {
 }
 function selectedRequirements() {
     const reqs = (caseData && caseData.requirements) || {};
-    return checked('case').map(c => ({ name: c, ...(reqs[c] || { lines: [], error: 'INSTRUCTION.txt has no DEVICE line' }) }));
+    return checked('case').map(c => ({ name: c, ...(reqs[c] || { lines: [], error: 'no DEVICE line in INSTRUCTION.txt or SETUP.txt' }) }));
 }
 function deviceProblems() {
     if (!requirementsKnown()) return [];
