@@ -1,10 +1,11 @@
 """Device config (PLUGIN_API.md "Device config"): a device plugin whose GET
-/config says device_config: true (the ESP32-SERVER plugin) gets a
-device-config section in its Configure panel on /plugins. The viewer relays
-GET/POST /api/config/plugins/<row>/device-config to the plugin's GET/POST
-/config and POST .../device-job + GET .../device-job/<id> to its job API,
-with the saved pairing token, admin only, only the actions config / reboot /
-flash, and never a password value back to the browser."""
+/config says device_config: true (the ESP32-SERVER plugin) gets ONE
+device-config section in its Configure panel on /plugins (board picker, the
+running values, Build & Flash). The viewer relays GET
+/api/config/plugins/<row>/device-config to the plugin's GET /config (POST is
+405) and POST .../device-job + GET .../device-job/<id> to its job API, with
+the saved pairing token, admin only, only the action flash, and never a
+password value back to the browser."""
 import json
 import os
 import threading
@@ -21,6 +22,7 @@ from tests.test_app_api import ServerCase, request
 ROOT = Path(__file__).resolve().parents[1]
 TOKEN = "esp-server-token-9876"
 MAC = "7c:df:a1:a4:8f:44"
+MAC2 = "7c:df:a1:00:aa:11"
 
 
 def plugin_client():
@@ -28,32 +30,29 @@ def plugin_client():
 
 
 def sample_config():
-    """The spec's GET /config sample, plus a password a buggy plugin might
-    leak (the viewer must drop it)."""
+    """The spec's GET /config sample (one readable board, one that doesn't
+    answer), plus a password a buggy plugin might leak (the viewer must drop
+    it)."""
     return {
         "device_config": True,
         "settings": ["wifi_ssid", "wifi_password", "ip", "netmask", "gateway", "dns"],
         "variants": ["release-test", "release"],
-        "build_defaults": {"wifi_ssid": "MyNet", "password_set": True, "ip": "192.168.125.20",
-                           "netmask": "255.255.255.0", "gateway": "192.168.125.1",
-                           "dns": "192.168.125.9", "wifi_password": "LEAKED-secret"},
         "boards": [{"mac": MAC, "device": "tsserver-a48f44", "chip": "ESP32-C3",
-                    "port": "/dev/ttyUSB0", "fake": False,
-                    "config": {"wifi_ssid": "MyNet", "ip": "192.168.125.30",
+                    "port": "/dev/serial/by-id/usb-a48f44", "fake": False,
+                    "config": {"wifi_ssid": "HoneyPot", "ip": "192.168.125.20",
                                "netmask": "255.255.255.0", "gateway": "192.168.125.1",
-                               "dns": "192.168.125.9"},
-                    "build": {"wifi_ssid": "MyNet", "ip": "192.168.125.20",
-                              "netmask": "255.255.255.0", "gateway": "192.168.125.1",
-                              "dns": "192.168.125.9"},
-                    "board": ["ip"], "password_set": True, "pending_reboot": False,
-                    "error": None}],
+                               "dns": "192.168.125.9", "wifi_password": "LEAKED-secret"},
+                    "password_set": True, "error": None},
+                   {"mac": MAC2, "device": "tsserver-00aa11", "chip": "ESP32-C3",
+                    "port": "/dev/ttyUSB1", "fake": False,
+                    "config": None, "password_set": None, "error": "no_answer"}],
     }
 
 
 class ServerPlugin(BaseHTTPRequestHandler):
     """A fake ESP32-SERVER plugin that ENFORCES its pairing token on every
-    route but /health, answers GET/POST /config (device_config) and fakes
-    the job API."""
+    route but /health, answers GET /config (device_config; POST /config is
+    405 as in the plugin) and fakes the job API (flash only)."""
     state = {}
     calls = []
 
@@ -107,8 +106,7 @@ class ServerPlugin(BaseHTTPRequestHandler):
             if not job:
                 self._send(404, {"error": "no such job", "code": "not_found"})
                 return
-            done = dict(job, state="passed",
-                        result={"config": {"ip": "192.168.125.30"}, "message": "saved"})
+            done = dict(job, state="passed", result={"message": "flashed release-test"})
             if st["job_action_override"]:
                 done["action"] = st["job_action_override"]
             self._send(200, done)
@@ -123,23 +121,14 @@ class ServerPlugin(BaseHTTPRequestHandler):
             return
         st = ServerPlugin.state
         if self.path == "/config":
-            if set(body) != {"build_defaults"}:
-                self._send(400, {"error": "bad_request", "message": "unknown body"})
-                return
-            ip = body["build_defaults"].get("ip")
-            if ip is not None and ip not in ("dhcp",) and ip.count(".") != 3:
-                self._send(400, {"error": "bad_request", "message": "ip: not a dotted quad",
-                                 "code": "bad_request"})
-                return
-            for key, value in body["build_defaults"].items():
-                if key == "wifi_password":
-                    st["config"]["build_defaults"]["password_set"] = bool(value)
-                else:
-                    st["config"]["build_defaults"][key] = value
-            out = dict(st["config"])
-            self._send(200, out)
+            self._send(405, {"error": "method_not_allowed",
+                             "message": "the stored values change only by a flash"})
         elif self.path == "/jobs":
-            if body.get("device") != MAC:
+            if body.get("action") != "flash":
+                self._send(400, {"error": f"unknown action {body.get('action')}",
+                                 "code": "unknown_action"})
+                return
+            if body.get("device") not in (MAC, MAC2):
                 self._send(404, {"error": f"unknown device {body.get('device')}",
                                  "code": "unknown_device"})
                 return
@@ -210,10 +199,13 @@ class DeviceConfigRelayTests(DeviceConfigCase):
         status, _, body = self.get("/api/config/plugins/ESP32-SERVER/device-config")
         self.assertEqual(status, 200, body)
         self.assertIs(body["device_config"], True)
-        self.assertEqual(body["boards"][0]["mac"], MAC)
-        self.assertEqual(body["boards"][0]["board"], ["ip"])
-        self.assertIs(body["build_defaults"]["password_set"], True)
-        self.assertNotIn("wifi_password", body["build_defaults"])
+        self.assertEqual([b["mac"] for b in body["boards"]], [MAC, MAC2])
+        self.assertEqual(body["boards"][0]["config"]["ip"], "192.168.125.20")
+        self.assertIs(body["boards"][0]["password_set"], True)
+        self.assertNotIn("wifi_password", body["boards"][0]["config"])
+        self.assertEqual((body["boards"][1]["config"], body["boards"][1]["error"]),
+                         (None, "no_answer"))
+        self.assertNotIn("build_defaults", body)
         self.assertNotIn("LEAKED", json.dumps(body))
         self.assertEqual(self.plugin_calls("GET", "/config")[-1][3], TOKEN)
 
@@ -229,102 +221,94 @@ class DeviceConfigRelayTests(DeviceConfigCase):
         self.assertEqual(status, 400, body)
         self.assertEqual(body["code"], "not_device_config")
 
-    def test_post_merges_build_defaults_and_returns_the_new_config(self):
-        status, _, body = self.post("/api/config/plugins/ESP32-SERVER/device-config",
-                                    {"build_defaults": {"ip": "192.168.125.40",
-                                                        "wifi_password": "hunter2hunter2",
-                                                        "dns": None}})
-        self.assertEqual(status, 200, body)
-        self.assertEqual(body["build_defaults"]["ip"], "192.168.125.40")
-        self.assertNotIn("LEAKED", json.dumps(body))
-        self.assertNotIn("hunter2", json.dumps(body))
-        post = self.plugin_calls("POST", "/config")[-1]
-        self.assertEqual(post[2], {"build_defaults": {"ip": "192.168.125.40",
-                                                      "wifi_password": "hunter2hunter2",
-                                                      "dns": None}})
-        self.assertEqual(post[3], TOKEN)
+    def test_post_device_config_is_405_and_never_reaches_the_plugin(self):
+        for body in ({"build_defaults": {"ip": "192.168.125.40"}}, {}):
+            status, headers, out = self.post("/api/config/plugins/ESP32-SERVER/device-config", body)
+            self.assertEqual(status, 405, out)
+            self.assertEqual(out["code"], "method_not_allowed")
+            self.assertEqual(headers.get("Allow"), "GET")
+        self.assertEqual(self.plugin_calls("POST"), [])
+        # GET on the same route still relays.
+        self.assertEqual(self.get("/api/config/plugins/ESP32-SERVER/device-config")[0], 200)
 
-    def test_post_bad_body_is_refused_before_the_plugin(self):
-        for bad in ({"build_defaults": {"ip": "1.2.3.4"}, "name": "X"}, {"name": "X"},
-                    {"build_defaults": "ip"}, {"build_defaults": {"IP": "1.2.3.4"}},
-                    {"build_defaults": {"ip": True}}, {"build_defaults": {"ip": "a\nb"}}):
-            status, _, body = self.post("/api/config/plugins/ESP32-SERVER/device-config", bad)
-            self.assertEqual(status, 400, (bad, body))
-        self.assertEqual(self.plugin_calls("POST", "/config"), [])
-
-    def test_post_plugin_validation_error_keeps_400(self):
-        status, _, body = self.post("/api/config/plugins/ESP32-SERVER/device-config",
-                                    {"build_defaults": {"ip": "nope"}})
-        self.assertEqual(status, 400, body)
-        self.assertEqual(body["plugin_status"], 400)
-        # {"error": "<code>", "message": "<why>"}: the why is shown, the code kept.
-        self.assertEqual((body["error"], body["code"]), ("ip: not a dotted quad", "bad_request"))
+    def test_no_save_helper_left(self):
+        self.assertFalse(hasattr(plugin_client(), "device_config_save"))
+        self.assertFalse(hasattr(app.TestViewerHandler, "handle_device_config_post"))
 
 
 class DeviceJobRelayTests(DeviceConfigCase):
     def start(self, body, **kw):
         return self.post("/api/config/plugins/ESP32-SERVER/device-job", body, **kw)
 
-    def test_config_job_is_relayed_then_polled_with_wait_20(self):
-        status, _, body = self.start({"device": MAC, "action": "config",
-                                      "params": {"ip": "192.168.125.30", "reset": True}})
+    def test_flash_is_relayed_with_all_values_then_polled_with_wait_20(self):
+        params = {"variant": "release-test", "wifi_ssid": "HoneyPot", "ip": "192.168.125.21",
+                  "netmask": "255.255.255.0", "gateway": "192.168.125.1",
+                  "dns": "192.168.125.9", "wifi_password": "s3cret-pass"}
+        status, _, body = self.start({"device": MAC, "action": "flash", "timeout_ms": 900000,
+                                      "params": params})
         self.assertEqual(status, 200, body)
         job = body["job"]
-        self.assertEqual((job["action"], job["state"]), ("config", "running"))
+        self.assertEqual((job["action"], job["state"]), ("flash", "running"))
         post = self.plugin_calls("POST", "/jobs")[-1]
-        self.assertEqual(post[2], {"action": "config", "device": MAC,
-                                   "params": {"ip": "192.168.125.30", "reset": True}})
+        self.assertEqual(post[2], {"action": "flash", "device": MAC, "params": params,
+                                   "timeout_ms": 900000})
         self.assertEqual(post[3], TOKEN)
+        self.assertNotIn("s3cret", json.dumps(body))  # sent to the plugin, never back
         status, _, done = self.get(f"/api/config/plugins/ESP32-SERVER/device-job/{job['id']}")
         self.assertEqual(status, 200, done)
         self.assertEqual(done["state"], "passed")
+        self.assertNotIn("s3cret", json.dumps(done))
         get = self.plugin_calls("GET", "/jobs/")[-1]
         self.assertEqual(parse_qs(urlparse(get[1]).query)["wait"], ["20"])
         self.assertEqual(get[3], TOKEN)
 
-    def test_flash_keeps_timeout_ms_and_drops_the_password_from_replies(self):
-        status, _, body = self.start({"device": MAC, "action": "flash", "timeout_ms": 900000,
-                                      "params": {"variant": "release-test",
-                                                 "wifi_password": "s3cret-pass"}})
-        self.assertEqual(status, 200, body)
-        post = self.plugin_calls("POST", "/jobs")[-1]
-        self.assertEqual(post[2]["timeout_ms"], 900000)
-        self.assertEqual(post[2]["params"]["wifi_password"], "s3cret-pass")  # sent to the plugin
-        self.assertNotIn("s3cret", json.dumps(body))                          # never back
-        _, _, done = self.get(f"/api/config/plugins/ESP32-SERVER/device-job/{body['job']['id']}")
-        self.assertNotIn("s3cret", json.dumps(done))
+    def test_open_network_and_kept_password_are_relayed_as_sent(self):
+        self.start({"device": MAC, "action": "flash",
+                    "params": {"variant": "release", "wifi_ssid": "Open", "wifi_password": ""}})
+        self.assertEqual(self.plugin_calls("POST", "/jobs")[-1][2]["params"]["wifi_password"], "")
+        self.start({"device": MAC2, "action": "flash",
+                    "params": {"variant": "release", "wifi_ssid": "HoneyPot"}})
+        post = self.plugin_calls("POST", "/jobs")[-1][2]
+        self.assertEqual(post["device"], MAC2)
+        self.assertNotIn("wifi_password", post["params"])
 
-    def test_reboot_job(self):
-        status, _, body = self.start({"device": MAC, "action": "reboot", "params": {}})
-        self.assertEqual(status, 200, body)
-        self.assertEqual(self.plugin_calls("POST", "/jobs")[-1][2]["action"], "reboot")
-
-    def test_only_config_reboot_flash_are_relayed(self):
-        for bad in ({"device": MAC, "action": "expect"},
+    def test_only_flash_is_relayed(self):
+        for bad in ({"device": MAC, "action": "config", "params": {"ip": "192.168.125.30"}},
+                    {"device": MAC, "action": "config", "params": {"reset": True}},
+                    {"device": MAC, "action": "reboot", "params": {}},
+                    {"device": MAC, "action": "expect"},
                     {"device": MAC, "action": "factory-reset"},
                     {"device": MAC},
                     {"device": MAC, "action": "flash", "params": {"firmware_dir": "/tmp/x"}},
-                    {"device": MAC, "action": "config", "params": "ip=1.2.3.4"},
-                    {"device": MAC, "action": "config", "params": {"ip": None}},
-                    {"device": MAC, "action": "config", "script": "x"},
-                    {"device": "", "action": "reboot"},
-                    {"device": MAC, "action": "reboot", "timeout_ms": 10},
-                    {"device": MAC, "action": "reboot", "timeout_ms": "900000"}):
+                    {"device": MAC, "action": "flash", "params": "ip=1.2.3.4"},
+                    {"device": MAC, "action": "flash", "params": {"ip": None}},
+                    {"device": MAC, "action": "flash", "script": "x"},
+                    {"device": "", "action": "flash"},
+                    {"device": MAC, "action": "flash", "timeout_ms": 10},
+                    {"device": MAC, "action": "flash", "timeout_ms": "900000"}):
             status, _, body = self.start(bad)
             self.assertEqual(status, 400, (bad, body))
             self.assertEqual(body["code"], "bad_request")
         self.assertEqual(self.plugin_calls("POST", "/jobs"), [])
 
     def test_plugin_404_unknown_device_keeps_its_status(self):
-        status, _, body = self.start({"device": "aa:bb:cc:dd:ee:ff", "action": "reboot"})
+        status, _, body = self.start({"device": "aa:bb:cc:dd:ee:ff", "action": "flash"})
         self.assertEqual(status, 404, body)
         self.assertEqual(body["code"], "unknown_device")
 
+    def test_wrong_token_job_is_502(self):
+        auth.set_service_token("plugin:ESP32-SERVER", "wrong-token")
+        status, _, body = self.start({"device": MAC, "action": "flash"})
+        self.assertEqual(status, 502, body)
+        self.assertEqual(body["plugin_status"], 401)
+
     def test_poll_refuses_a_job_of_another_action(self):
-        _, _, body = self.start({"device": MAC, "action": "reboot"})
-        ServerPlugin.state["job_action_override"] = "expect"
-        status, _, out = self.get(f"/api/config/plugins/ESP32-SERVER/device-job/{body['job']['id']}")
-        self.assertEqual(status, 404, out)
+        _, _, body = self.start({"device": MAC, "action": "flash"})
+        for other in ("expect", "config", "reboot"):
+            ServerPlugin.state["job_action_override"] = other
+            status, _, out = self.get(
+                f"/api/config/plugins/ESP32-SERVER/device-job/{body['job']['id']}")
+            self.assertEqual(status, 404, (other, out))
 
     def test_bad_job_id(self):
         status, _, out = self.get("/api/config/plugins/ESP32-SERVER/device-job/%20x")
@@ -333,10 +317,8 @@ class DeviceJobRelayTests(DeviceConfigCase):
 
 class DeviceConfigGateTests(DeviceConfigCase):
     ROUTES = (("GET", "/api/config/plugins/ESP32-SERVER/device-config", None),
-              ("POST", "/api/config/plugins/ESP32-SERVER/device-config",
-               {"build_defaults": {"ip": "dhcp"}}),
               ("POST", "/api/config/plugins/ESP32-SERVER/device-job",
-               {"device": MAC, "action": "reboot"}),
+               {"device": MAC, "action": "flash"}),
               ("GET", "/api/config/plugins/ESP32-SERVER/device-job/j1", None))
 
     def test_admin_only(self):
@@ -348,19 +330,21 @@ class DeviceConfigGateTests(DeviceConfigCase):
         self.assertEqual(self.plugin_calls("POST"), [])
 
     def test_signed_out_is_401_and_cross_site_post_403(self):
-        for method, path, body in self.ROUTES:
+        for method, path, body in self.ROUTES + (
+                ("POST", "/api/config/plugins/ESP32-SERVER/device-config", {}),):
             status, _, _ = request(self.port, method, path, body, auth=False)
             self.assertEqual(status, 401, path)
-        status, _, _ = request(self.port, "POST", self.ROUTES[2][1], self.ROUTES[2][2],
+        status, _, _ = request(self.port, "POST", self.ROUTES[1][1], self.ROUTES[1][2],
                                headers={"Origin": "http://evil.example"})
         self.assertEqual(status, 403)
+        self.assertEqual(self.plugin_calls("POST"), [])
 
     def test_unknown_ai_and_build_rows(self):
         self.assertEqual(self.get("/api/config/plugins/NOPE/device-config")[0], 404)
         self.assertEqual(self.get("/api/config/plugins/AI/device-config")[0], 400)
         self.assertEqual(self.get("/api/config/plugins/BUILDER/device-config")[0], 400)
         status, _, _ = self.post("/api/config/plugins/NOPE/device-job",
-                                 {"device": MAC, "action": "reboot"})
+                                 {"device": MAC, "action": "flash"})
         self.assertEqual(status, 404)
 
 
@@ -373,33 +357,57 @@ class ClientHelperTests(unittest.TestCase):
 
     def test_validate_device_job_normalises(self):
         pc = plugin_client()
-        self.assertEqual(pc.validate_device_job({"device": MAC, "action": "reboot"}),
-                         {"device": MAC, "action": "reboot", "params": {}})
-        self.assertEqual(pc.DEVICE_JOB_ACTIONS, ("config", "reboot", "flash"))
-        with self.assertRaises(pc.PluginError):
-            pc.validate_device_job({"device": MAC, "action": "flash", "timeout_ms": True})
+        self.assertEqual(pc.validate_device_job({"device": MAC, "action": "flash"}),
+                         {"device": MAC, "action": "flash", "params": {}})
+        self.assertEqual(pc.DEVICE_JOB_ACTIONS, ("flash",))
+        for bad in ({"device": MAC, "action": "flash", "timeout_ms": True},
+                    {"device": MAC, "action": "config"}, {"device": MAC, "action": "reboot"}):
+            with self.assertRaises(pc.PluginError):
+                pc.validate_device_job(bad)
 
 
 class PanelSourceTests(unittest.TestCase):
-    """plugins.html: the section loads only for device_config rows, uses the
-    viewer routes, and the password stays write-only."""
+    """plugins.html: ONE device-config section (board picker, the fields,
+    Build & Flash + variant), the viewer routes, the password write-only,
+    and everything of the old two-part UI gone."""
 
     def setUp(self):
         self.src = (ROOT / "plugins.html").read_text()
+        start = self.src.index("// \u2500\u2500 Device-config section")
+        self.block = self.src[start:self.src.index("function managedPluginSection(")]
 
     def test_routes_and_controls(self):
-        for needle in ('"/device-config"', '"/device-job"', '"/device-job/"', "Clear password",
-                       "Save build defaults", "Save to board", "Reset to flashed", '"Reboot"',
-                       "Build & flash", "set on board", "reboot pending", "FLASH_TIMEOUT_MS = 900000",
-                       "p.device_config"):
+        for needle in ('"/device-config"', '"/device-job"', '"/device-job/"', "p.device_config",
+                       'id: "dcBoard"', 'id: "dcVariant"', 'id: "dcFlash"', 'id: "dcStatus"',
+                       'text: "Build & Flash"', "Open network (no password)",
+                       "blank = keep the password from the last flash",
+                       'action: "flash"', "FLASH_TIMEOUT_MS = 900000"):
             self.assertIn(needle, self.src, needle)
 
+    def test_old_ui_is_gone(self):
+        for gone in ("Save build defaults", "build_defaults", "Build defaults", "Save to board",
+                     "Reset to flashed", '"Reboot"', "set on board", "reboot pending",
+                     "pending_reboot", "dc-tag", "dc-badge", "dc-board-head", "buildDefaultsForm",
+                     "boardCard", "Clear password", 'action: "config"', '"reboot"'):
+            self.assertNotIn(gone, self.src, gone)
+
+    def test_busy_disables_every_control(self):
+        busy = self.block[self.block.index("function setDeviceBusy("):]
+        busy = busy[:busy.index("\n}\n")]
+        self.assertIn('querySelectorAll("input, select, button")', busy)
+        self.assertIn("el.disabled = !!busy", busy)
+
     def test_password_field_is_never_filled(self):
-        start = self.src.index("function settingField(")
-        end = self.src.index("function formChanges(")
-        block = self.src[start:end]
-        pw = block[block.index("if (s.password)"):block.index("} else {")]
-        self.assertNotIn(".value =", pw.replace('input.value = ""', ""))
+        fill = self.block[self.block.index("function fillBoardFields("):]
+        fill = fill[:fill.index("\n}\n")]
+        self.assertIn('if (inp.type === "password") { inp.value = ""; continue; }', fill)
+        params = self.block[self.block.index("function flashParams("):]
+        params = params[:params.index("\n}\n")]
+        self.assertIn('params.wifi_password = ""', params)      # Open network ticked
+        self.assertIn("else if (pw && pw.value)", params)       # blank = left out
+        self.assertNotIn("firmware_dir", params)
+        # No values through HTML strings in the section.
+        self.assertNotIn("innerHTML", self.block)
 
 
 if __name__ == "__main__":

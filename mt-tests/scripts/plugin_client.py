@@ -883,18 +883,17 @@ def ai_copilot_remove(client, timeout=10):
     return public_copilot(block)
 
 
-# ── Device config (PLUGIN_API.md "Device config: GET/POST /config + board jobs") ──
+# ── Device config (PLUGIN_API.md "Device config: GET /config + Build & Flash") ──
 # A device plugin whose GET /config says "device_config": true (the
-# ESP32-SERVER plugin: build defaults for the firmware it builds + the live
-# config of every board it owns) gets a device-config section in its
-# Configure panel. These helpers are the only place the viewer speaks that
-# API: GET/POST /config, and the board operations through the normal job API
-# (POST /jobs, GET /jobs/<id>?wait=). Only the actions below are relayed, and
-# a password value never passes on to a browser, even if a plugin sent one.
+# ESP32-SERVER plugin: the values every board it owns is running) gets a
+# device-config section in its Configure panel. These helpers are the only
+# place the viewer speaks that API: GET /config (read only), and Build &
+# Flash through the normal job API (POST /jobs, GET /jobs/<id>?wait=). Only
+# the `flash` action is relayed, and a password value never passes on to a
+# browser, even if a plugin sent one.
 
-DEVICE_JOB_ACTIONS = ("config", "reboot", "flash")
+DEVICE_JOB_ACTIONS = ("flash",)
 DEVICE_CONFIG_TIMEOUT_S = 10      # GET /config reads every board live (2 s each, in parallel)
-DEVICE_CONFIG_SAVE_TIMEOUT_S = 15  # POST /config answers with a fresh GET /config body
 DEVICE_JOB_WAIT_S = 20             # one GET /jobs/<id>?wait= per poll from the panel
 MAX_DEVICE_JOB_TIMEOUT_MS = 1_800_000  # flash (nix build + esptool) asks for 900 000
 DEVICE_JOB_KEYS = ("device", "action", "params", "timeout_ms")
@@ -942,31 +941,10 @@ def _check_device_value(where, value):
                           "bad_request")
 
 
-def device_config_save(client, payload, timeout=DEVICE_CONFIG_SAVE_TIMEOUT_S):
-    """POST /config {"build_defaults": {key: value|null}}; returns the new
-    GET /config body without any password value. The body must be exactly
-    that shape (anything else is refused before the plugin is called: 400
-    bad_request); the plugin validates the values themselves."""
-    if not isinstance(payload, dict) or set(payload) != {"build_defaults"} \
-            or not isinstance(payload["build_defaults"], dict):
-        raise PluginError('body must be {"build_defaults": {key: value, ...}}', "bad_request",
-                          plugin=client.name)
-    for key, value in payload["build_defaults"].items():
-        if not _DEVICE_PARAM_KEY_RE.fullmatch(key):
-            raise PluginError(f"build_defaults key {key!r} is not a setting name", "bad_request",
-                              plugin=client.name)
-        if isinstance(value, bool):
-            raise PluginError(f"{key}: must be a string or null", "bad_request",
-                              plugin=client.name)
-        _check_device_value(key, value)
-    body = client._request("POST", "/config", payload, timeout=timeout)
-    return scrub_device_secrets(body)
-
-
 def validate_device_job(data):
     """The viewer's device-job body {device, action, params?, timeout_ms?}
     checked and normalised, or PluginError(bad_request). Only the actions in
-    DEVICE_JOB_ACTIONS pass, params is a flat object of string/bool/int
+    DEVICE_JOB_ACTIONS (flash) pass, params is a flat object of string/bool/int
     values (no firmware_dir), timeout_ms an int 1000..MAX_DEVICE_JOB_TIMEOUT_MS."""
     if not isinstance(data, dict):
         raise PluginError("body must be a JSON object", "bad_request")
@@ -1006,7 +984,7 @@ def validate_device_job(data):
 
 
 def device_job_start(client, data):
-    """POST /jobs for a board operation from the Configure panel: `data` is
+    """POST /jobs for Build & Flash from the Configure panel: `data` is
     checked with validate_device_job first. Returns the job (no password)."""
     job = validate_device_job(data)
     started = client.start_job(job["action"], job["params"], device=job["device"],
