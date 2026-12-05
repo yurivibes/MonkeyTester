@@ -1588,10 +1588,6 @@ function buildTestDetailHtml(resultData, run, devicePlatform) {
     if (src) {
         // The .txt files this test ran from, saved by the runner in the run.
         html += '<details class="source-details"><summary>Show test file</summary>';
-        if (src.setup != null) {
-            html += '<div class="source-label">SETUP.txt</div>';
-            html += '<pre class="source-view">' + escapeHtml(src.setup) + '</pre>';
-        }
         if (src.instruction != null) {
             html += '<div class="source-label">INSTRUCTION.txt</div>';
             html += '<pre class="source-view">' + escapeHtml(src.instruction) + '</pre>';

@@ -197,9 +197,8 @@ class BuildPluginClient:
 
     def cases(self, repo, ref, timeout=30):
         """GET /repos/<o>/<r>/cases?ref= -> {repo, ref, cases, recipes,
-        devices?, setup_devices?}; devices only when the plugin reports the
-        cases' DEVICE lines, and then setup_devices too (SETUP.txt's DEVICE
-        lines; [] from a plugin that doesn't send them)."""
+        devices?}; devices only when the plugin reports the cases' DEVICE
+        lines."""
         body = self._request("GET", repo_path(repo) + "/cases?" + urlencode({"ref": ref}),
                              timeout=timeout)
         out = {"repo": repo, "ref": ref,
@@ -208,8 +207,6 @@ class BuildPluginClient:
         devices = device_lines(body.get("devices"))
         if devices is not None:
             out["devices"] = devices
-            setup = device_lines({"": body.get("setup_devices")}) or {}
-            out["setup_devices"] = setup.get("", [])
         return out
 
     def write_tests(self, repo, payload, timeout=60):
