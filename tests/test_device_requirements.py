@@ -208,6 +208,18 @@ class PlanTests(SchedulingCase):
         _, unavailable = core.plan_device_tests(files, [PHONE])  # the AVD isn't in the run
         self.assertIn("not found among this run's devices", unavailable[files[0]])
 
+    def test_hand_picked_devices_run_every_case_whatever_the_lines_say(self):
+        # run_364: android + ios lines, only the phone ticked -> runs on the phone.
+        make_case(self.cases, "a-both", "DEVICE: android, physical\nDEVICE: ios, physical\n")
+        # A ticked device no line selects still runs the case (it may fail).
+        make_case(self.cases, "b-iphone", "DEVICE: ios, physical\n")
+        make_case(self.cases, "c-none", "")
+        _, files = self.resolve()
+        per_device, unavailable = core.plan_device_tests(files, [PHONE], picked=True)
+        self.assertEqual(unavailable, {})
+        self.assertEqual([core.test_name_of(f) for f in per_device[PHONE["id"]]],
+                         ["a-both__01_a", "b-iphone__01_a", "c-none__01_a"])
+
 
 class RunDeviceTestsTests(SchedulingCase):
     def test_unavailable_tests_stay_unavailable_and_a_failure_still_cancels_the_rest(self):
@@ -344,6 +356,30 @@ class RunnerEndToEndTests(unittest.TestCase):
             self.assertEqual(results["c-avd__01_a_result.json"]["error"],
                              "DEVICE android, physical — no Android physical device among this run's devices")
             self.assertIn("Gave up after 0s waiting for an Android phone", proc.stdout)
+
+    def test_a_picked_device_runs_a_case_whose_ios_line_is_unmet(self):
+        """run_364: the case asks for android AND ios, only the emulator is
+        ticked (--device). The case runs there instead of being UNAVAILABLE."""
+        server, url = fake_mobile_controller.start([AVD, SIM])
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with tempfile.TemporaryDirectory() as d:
+            cases = Path(d) / "tests"
+            make_case(cases, "a-both", "DEVICE: android, physical\nDEVICE: ios, physical\n")
+            out = Path(d) / "out"
+            out.mkdir()
+            env = {k: v for k, v in os.environ.items() if "CONTROLLER" not in k and "PLUGIN" not in k}
+            env.update(CONTROLLER_URL=url, VISION_TESTS_DIR=d, MT_DEVICE_CONNECT_WAIT_SECS="0")
+            proc = subprocess.run(
+                [sys.executable, str(SCRIPTS / "run_on_device.py"), "--test-dir", str(cases),
+                 "--output-dir", str(out), "--wait-for-platform", "android", "--device", AVD["id"]],
+                env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120)
+            self.assertIn("Devices picked by hand", proc.stdout, proc.stdout[-3000:])
+            self.assertNotIn("UNAVAILABLE a-both__01_a", proc.stdout)
+            self.assertNotIn("TEST UNAVAILABLE", proc.stdout)
+            self.assertIn("TEST 1/1: a-both__01_a", proc.stdout, proc.stdout[-3000:])
+            meta = json.loads((next(out.glob("run_*")) / "run_metadata.json").read_text())
+            self.assertEqual(meta.get("unavailable", 0), 0, proc.stdout[-3000:])
 
     def test_no_device_at_all_gives_one_stand_in_entry(self):
         server, url = fake_mobile_controller.start([])
@@ -526,13 +562,15 @@ class ViewerDeviceTests(ServerCase):
 
 
 class BuildPageTests(ServerCase):
-    def test_build_page_has_the_device_tables_and_the_error_box(self):
+    def test_build_page_has_the_device_tables_and_the_warning_box(self):
         with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/build.html", timeout=10) as resp:
             page = resp.read().decode()
-        for needle in ('id="devices-android"', 'id="devices-ios"', "Missing DEVICE requirements",
+        for needle in ('id="devices-android"', 'id="devices-ios"', "DEVICE lines not met",
                        "<th>Name</th><th>Model</th><th>Type</th><th>State</th>", "watchDevices(",
-                       "devices: tickedDevices()"):
+                       "devices: tickedDevices()", "function tickedPlatforms()"):
             self.assertIn(needle, page)
+        # Unmet DEVICE lines warn but never block the start (user ticks override).
+        self.assertNotIn("Fix the missing DEVICE requirements", page)
 
 
 if __name__ == "__main__":

@@ -426,7 +426,7 @@ def instruction_device_lines(test_dir):
         return []
 
 
-def plan_device_tests(test_files, devices, friendly=None):
+def plan_device_tests(test_files, devices, friendly=None, picked=False):
     """Which device runs which test, from each case's DEVICE lines.
 
     `devices` are the run's devices (Mobile Controller entries, including
@@ -435,9 +435,18 @@ def plan_device_tests(test_files, devices, friendly=None):
     unavailable {test file: reason} for the tests of a case that has no or a
     malformed DEVICE line, or a line the run's devices can't meet (a named
     device missing, or no device of that platform and kind). Those tests run
-    nowhere and are UNAVAILABLE."""
+    nowhere and are UNAVAILABLE.
+
+    picked: the devices were chosen by hand (--device, the Build & Test
+    ticks). The ticks then override the DEVICE lines: every device runs
+    every test, a line no ticked device meets is ignored, and nothing is
+    UNAVAILABLE because of DEVICE lines."""
     per_device = {d["id"]: [] for d in devices}
     unavailable = {}
+    if picked:
+        for d in devices:
+            per_device[d["id"]] = list(test_files)
+        return per_device, unavailable
     plans = {}
     for tf in test_files:
         folder = str(Path(tf).parent)

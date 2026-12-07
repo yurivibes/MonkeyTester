@@ -71,8 +71,8 @@
 .device-table td.dt-name { font-weight: 600; }
 .device-table td.dt-empty { color: var(--text-muted); font-size: 0.8rem; }
 .check-option.read-only { cursor: default; }
-.device-problems { border-color: var(--fail); }
-.device-problems strong { color: var(--fail); }
+.device-problems { border-color: var(--warn); }
+.device-problems strong { color: var(--warn); }
 .device-problems ul { margin: 6px 0 0 18px; padding: 0; }
 .device-problems li { margin: 2px 0; overflow-wrap: anywhere; }
 @keyframes build-pulse { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--running) 50%, transparent); } 70% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--running) 0%, transparent); } 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--running) 0%, transparent); } }
@@ -108,7 +108,7 @@
                 <label class="check-option"><input type="checkbox" name="platform" value="ios" checked> iOS</label>
             </div>
             <div class="field-hint" id="platform-hint" hidden></div>
-            <div class="field-hint" id="platform-derived" hidden>Set by the selected cases' DEVICE lines: an app is built for a platform when a selected case has a DEVICE line for it.</div>
+            <div class="field-hint" id="platform-derived" hidden>Set by the ticked devices: an app is built for each platform you ticked a device of.</div>
         </div>
         <div class="field-group">
             <span class="field-label">Test cases</span>
@@ -118,7 +118,7 @@
         </div>
         <div class="field-group devices-field">
             <span class="field-label">Devices</span>
-            <div class="field-hint">The run uses the ticked devices. Ticks follow the selected cases' DEVICE lines; change them if you like. A case runs on the ticked devices its DEVICE lines select.</div>
+            <div class="field-hint">The run uses the ticked devices, and every selected case runs on each of them. Ticks start from the selected cases' DEVICE lines; untick a device to leave it out, or tick one the lines don't name to run the cases there too.</div>
             <div class="device-table-title">Android</div>
             <div class="device-table-wrap"><table class="device-table" id="devices-android">
                 <thead><tr><th class="dt-pick">Run</th><th>Name</th><th>Model</th><th>Type</th><th>State</th></tr></thead>
@@ -130,8 +130,8 @@
                 <tbody><tr><td colspan="5" class="dt-empty">Loading…</td></tr></tbody>
             </table></div>
         </div>
-        <div id="device-problems" class="notice device-problems" role="alert" hidden><strong>Missing DEVICE requirements</strong><ul id="device-problems-list"></ul></div>
-        <div id="device-unknown" class="notice" hidden>The build plugin didn't report the cases' DEVICE lines, so no device is ticked for you and missing devices can't be checked here. The run still checks every case's DEVICE lines.</div>
+        <div id="device-problems" class="notice device-problems" role="status" hidden><strong>DEVICE lines not met</strong> — the run still uses the ticked devices.<ul id="device-problems-list"></ul></div>
+        <div id="device-unknown" class="notice" hidden>The build plugin didn't report the cases' DEVICE lines, so no device is ticked for you and missing devices can't be checked here. Tick devices to choose them, or leave them all unticked and the run picks devices from every case's DEVICE lines.</div>
         <div id="recipes-missing" hidden></div>
         <button type="submit" class="btn-run" id="start-btn">Build &amp; Test</button>
         <div id="form-status" class="form-status" role="status"></div>
@@ -272,6 +272,7 @@ function setPlatforms(data) {
     const box = document.getElementById('recipes-missing');
     box.innerHTML = missing.join('');
     box.hidden = !missing.length;
+    syncPlatforms();
     updateStartButton();
 }
 
@@ -327,12 +328,6 @@ function deviceProblems() {
 function preselected(d) {
     return selectedRequirements().some(c => !c.error && c.lines.some(req => deviceMatches(req, d)));
 }
-// Platforms the selected cases have a DEVICE line for.
-function wantedPlatforms() {
-    const out = new Set();
-    for (const c of selectedRequirements()) for (const req of c.lines) out.add(req.platform);
-    return out;
-}
 
 function attr(s) { return escapeHtml(s || '').replace(/"/g, '&quot;'); }
 const STATE_NAMES = { available: 'Available', shutdown: 'Shut down', booting: 'Booting', booted: 'Booted' };
@@ -361,20 +356,7 @@ function refreshDevices(retick) {
         document.querySelector('#devices-' + p + ' tbody').innerHTML = rows.length
             ? rows.map(deviceRow).join('') : '<tr><td colspan="5" class="dt-empty">' + empty + '</td></tr>';
     }
-    // Platforms come from the cases when their DEVICE lines are known.
-    const wanted = wantedPlatforms();
-    for (const cb of document.querySelectorAll('input[name=platform]')) {
-        cb.closest('label').classList.toggle('read-only', known);
-        if (known) {
-            cb.checked = wanted.has(cb.value) && buildablePlatforms.includes(cb.value);
-            cb.disabled = true;
-        } else if (buildablePlatforms.includes(cb.value) && cb.dataset.derived) {
-            cb.disabled = false;
-            cb.checked = true;
-        }
-        if (known) cb.dataset.derived = '1'; else delete cb.dataset.derived;
-    }
-    document.getElementById('platform-derived').hidden = !known;
+    syncPlatforms();
     const problems = deviceProblems();
     document.getElementById('device-problems-list').innerHTML = problems.map(p => '<li>' + escapeHtml(p) + '</li>').join('');
     document.getElementById('device-problems').hidden = !problems.length;
@@ -386,15 +368,46 @@ function tickedDevices() {
     const ids = new Set(deviceList.map(d => d.id));
     return Object.keys(ticks).filter(id => ticks[id] && ids.has(id));
 }
-
-// Build & Test needs a platform to build and, when the cases' DEVICE lines
-// are known, no missing requirement and at least one ticked device.
-function startBlocker() {
-    if (!checked('platform').length) return requirementsKnown() ? 'No selected case has a DEVICE line for a platform this project can build' : 'Pick at least one platform';
-    if (requirementsKnown()) {
-        if (deviceProblems().length) return 'Fix the missing DEVICE requirements first';
-        if (!tickedDevices().length) return 'Tick at least one device';
+// Platforms of the ticked devices.
+function tickedPlatforms() {
+    const ids = new Set(tickedDevices());
+    return new Set(deviceList.filter(d => ids.has(d.id)).map(d => d.platform));
+}
+// The ticked devices decide which apps get built (read-only checkboxes).
+// With nothing ticked and the DEVICE lines unknown, the platforms stay
+// editable and the runner picks the devices from the lines.
+function platformsDerived() {
+    return requirementsKnown() || tickedDevices().length > 0;
+}
+function syncPlatforms() {
+    const derived = platformsDerived();
+    const wanted = tickedPlatforms();
+    for (const cb of document.querySelectorAll('input[name=platform]')) {
+        cb.closest('label').classList.toggle('read-only', derived);
+        if (derived) {
+            cb.checked = wanted.has(cb.value) && buildablePlatforms.includes(cb.value);
+            cb.disabled = true;
+        } else if (buildablePlatforms.includes(cb.value) && cb.dataset.derived) {
+            cb.disabled = false;
+            cb.checked = true;
+        }
+        if (derived) cb.dataset.derived = '1'; else delete cb.dataset.derived;
     }
+    document.getElementById('platform-derived').hidden = !derived;
+}
+// Ticked devices of a platform this project can't build here.
+function unbuildableTicked() {
+    return [...tickedPlatforms()].filter(p => !buildablePlatforms.includes(p));
+}
+
+// Build & Test needs at least one ticked device when the cases' DEVICE
+// lines are known, no ticked device of a platform it can't build, and a
+// platform to build. Unmet DEVICE lines are only a warning.
+function startBlocker() {
+    if (requirementsKnown() && !tickedDevices().length) return 'Tick at least one device';
+    const bad = unbuildableTicked();
+    if (bad.length) return 'This project can\'t build ' + bad.map(p => PLATFORM_NAMES[p] || p).join(', ') + ' here; untick those devices';
+    if (!checked('platform').length) return 'Pick at least one platform';
     return '';
 }
 function updateStartButton() {
@@ -410,6 +423,7 @@ for (const p of ['android', 'ios']) {
     document.getElementById('devices-' + p).addEventListener('change', (e) => {
         if (e.target.name !== 'device') return;
         ticks[e.target.value] = e.target.checked;
+        syncPlatforms();
         updateStartButton();
     });
 }
