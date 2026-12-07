@@ -368,8 +368,8 @@ function getQueryParam(name) {
 
 let currentLiveStream = null;
 // The device switcher shows for runs with more than one device (an Android
-// phone and an iPhone run together), and always on test-b.html.
-const forceDeviceSummary = window.location.pathname.endsWith('/test-b.html');
+// phone and an iPhone run together), and always on /test-b.
+const forceDeviceSummary = window.location.pathname.replace(/\/+$/, '').endsWith('/test-b');
 let deviceSummaryVariant = forceDeviceSummary;
 // ?device=<id> opens a given device of the run; switching devices updates it.
 let selectedDeviceId = getQueryParam('device');
@@ -1025,7 +1025,7 @@ function updateProgressPanel(progress) {
 
 // Logs button helper: returns a Logs button linked to the given run.
 function getLogsButton(run) {
-    const logsUrl = 'logs.html?run=' + encodeURIComponent(run);
+    const logsUrl = '/logs?run=' + encodeURIComponent(run);
     return '<button class="btn-secondary" style="margin-left:auto;display:inline-block;vertical-align:middle;" onclick="location.href=\'' + logsUrl + '\'">Logs</button>';
 }
 
@@ -1358,7 +1358,7 @@ async function loadRun() {
             }
             // Always include a Logs button so the user can see console output
             const runRun = getQueryParam('run');
-            const logsUrl = 'logs.html?run=' + encodeURIComponent(runRun);
+            const logsUrl = '/logs?run=' + encodeURIComponent(runRun);
             statusMsg += '<button class="btn-secondary" style="margin-top:8px;margin-left:auto;display:inline-block;width:auto;" onclick="location.href=\'' + logsUrl + '\'">View Logs</button>';
             testsHtml += '<div style="display:flex;flex-direction:column;align-items:center;gap:8px;">' + statusMsg + '</div>';
             testsHtml += '</div>';

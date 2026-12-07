@@ -546,9 +546,8 @@ class LoginRequiredTests(ServerCase):
                      "/run-status", "/api/status", "/api/runs", "/static/run_1/shot.png"):
             status, _, _ = request(self.port, "GET", path)
             self.assertEqual(status, 200, path)
-        for path, target in (("/models", "/plugins"), ("/models.html", "/plugins"),
-                             ("/appearance", "/config"), ("/appearance.html", "/config"),
-                             ("/device-config", "/plugins"), ("/device-config.html", "/plugins")):
+        for path, target in (("/models", "/plugins"), ("/appearance", "/config"),
+                             ("/device-config", "/plugins")):
             status, headers, _ = request(self.port, "GET", path)
             self.assertEqual((status, headers.get("Location")), (302, target), path)
         self.assertEqual(request(self.port, "HEAD", "/")[0], 200)
@@ -557,7 +556,7 @@ class LoginRequiredTests(ServerCase):
 
     def test_without_a_session_pages_redirect_to_login_and_apis_are_401(self):
         for path in ("/", "/config", "/device-config", "/plugins", "/run-status", "/users",
-                     "/build", "/stream.html", "/test.html"):
+                     "/build", "/stream", "/test"):
             status, headers, _ = request(self.port, "GET", path, auth=False)
             self.assertEqual(status, 302, path)
             self.assertTrue(headers.get("Location", "").startswith("/login"), path)
@@ -622,6 +621,49 @@ class LoginRequiredTests(ServerCase):
         self.assertEqual(sent.get("X-mt-runner-token"), "rt-123")
 
 
+class CleanUrlTests(ServerCase):
+    """Page URLs carry no file extension. An old /<page>.html link gets a
+    301 to the clean URL with its query kept, signed in or not."""
+
+    PAGES = ("/", "/dashboard", "/test", "/test-b", "/logs", "/player", "/stream",
+             "/build", "/config", "/plugins", "/run-status", "/users")
+
+    def test_every_page_answers_on_its_clean_url(self):
+        for path in self.PAGES:
+            self.assertEqual(request(self.port, "GET", path)[0], 200, path)
+        self.assertEqual(request(self.port, "GET", "/login", auth=False)[0], 200)
+
+    def test_html_urls_redirect_permanently_to_the_clean_url(self):
+        for auth_ in (True, False):
+            for path, target in (("/test.html?run=12", "/test?run=12"),
+                                 ("/test-b.html?run=3&device=a%3A1", "/test-b?run=3&device=a%3A1"),
+                                 ("/logs.html?run=7", "/logs?run=7"),
+                                 ("/stream.html", "/stream"), ("/build.html", "/build"),
+                                 ("/config.html", "/config"), ("/plugins.html", "/plugins"),
+                                 ("/run-status.html", "/run-status"), ("/users.html", "/users"),
+                                 ("/login.html", "/login"), ("/player.html", "/player"),
+                                 ("/index.html", "/"), ("/dashboard.html", "/dashboard"),
+                                 ("/models.html", "/models"), ("/settings.html", "/settings")):
+                status, headers, _ = request(self.port, "GET", path, auth=auth_)
+                self.assertEqual((status, headers.get("Location")), (301, target), (path, auth_))
+        status, headers, _ = request(self.port, "HEAD", "/stream.html", auth=False)
+        self.assertEqual((status, headers.get("Location")), (301, "/stream"))
+
+    def test_only_top_level_html_paths_redirect(self):
+        # Run artifacts and plugin docs keep their own paths.
+        for path in ("/static/run_1/report.html", "/plugins/docs/x.html"):
+            self.assertNotEqual(request(self.port, "GET", path)[0], 301, path)
+
+    def test_no_page_or_nav_link_points_at_an_html_url(self):
+        root = Path(app.__file__).parent
+        link = re.compile(r"""(?:href=|location(?:\.href)?\s*=\s*|['"`])/?[A-Za-z0-9_-]+\.html\b""")
+        sources = {"SHARED_JS": app.SHARED_JS}
+        sources.update({p.name: p.read_text() for p in root.glob("*.html")})
+        for name, src in sources.items():
+            code = "\n".join(ln for ln in src.splitlines() if not ln.strip().startswith(("//", "#", "/*", "*")))
+            self.assertEqual(link.findall(code), [], name)
+
+
 class ThemeFirstPaintTests(ServerCase):
     """The saved theme is rendered into the HTML itself (html tag carries
     data-theme), so the first paint is already right and switching pages
@@ -629,7 +671,7 @@ class ThemeFirstPaintTests(ServerCase):
 
     def test_light_theme_is_on_the_html_tag(self):
         (self.runs / "config.json").write_text(json.dumps({"theme": "light"}))
-        for path in ("/", "/logs.html"):
+        for path in ("/", "/logs"):
             status, body = raw_get(self.port, path)
             self.assertEqual(status, 200, path)
             self.assertIn(b'<html lang="en" data-theme="light">', body, path)
@@ -818,7 +860,7 @@ class SettingsPagesTests(ServerCase):
         # The standalone Models page is retired: the picker lives in the
         # Device Plugins panel, so old bookmarks must not 404. The Copilot
         # page went the same way: Copilot is set up on the plugin.
-        for path in ("/models", "/models.html", "/copilot", "/copilot.html"):
+        for path in ("/models", "/copilot"):
             status, headers, _ = request(self.port, "GET", path)
             self.assertEqual((status, headers.get("Location")), (302, "/plugins"), path)
 
@@ -839,12 +881,8 @@ class SettingsPagesTests(ServerCase):
                 self.assertNotIn(b'id="logoutBtn"', body, path)
 
     def test_old_urls_redirect(self):
-        for path, target in (("/settings", "/config"), ("/settings.html", "/config"),
-                             ("/configuration", "/plugins"),
-                             ("/configuration.html", "/plugins"),
-                             ("/device-config", "/plugins"),
-                             ("/device-config.html", "/plugins"),
-                             ("/appearance", "/config"), ("/appearance.html", "/config")):
+        for path, target in (("/settings", "/config"), ("/configuration", "/plugins"),
+                             ("/device-config", "/plugins"), ("/appearance", "/config")):
             status, headers, _ = request(self.port, "GET", path)
             self.assertEqual((status, headers.get("Location")), (302, target), path)
 
@@ -1805,13 +1843,13 @@ class DisableWebRunsTests(ServerCase):
             except http.client.RemoteDisconnected:
                 status = None  # unknown routes drop the connection
             self.assertNotEqual(status, 200)
-            self.assertEqual(request(self.port, "GET", "/build.html")[0], 200)
+            self.assertEqual(request(self.port, "GET", "/build")[0], 200)
 
     def test_nav_hides_both_run_links_when_flagged(self):
         status, _, _ = request(self.port, "GET", "/")
         self.assertEqual(status, 200)
         self.assertIn("!(l.startsRun && authConfig.web_runs_disabled)", app.SHARED_JS)
-        for href in ("/build.html",):
+        for href in ("/build",):
             line = next(ln for ln in app.SHARED_JS.splitlines() if f"href: '{href}'" in ln)
             self.assertIn("startsRun: true", line, href)
 
@@ -2216,7 +2254,7 @@ class SettingsSubmenuDismissTests(ServerCase):
     CSS override and the localStorage-backed flag ship on every page."""
 
     def test_dismiss_code_ships_on_every_page(self):
-        for path in ("/", "/logs.html"):
+        for path in ("/", "/logs"):
             body = raw_get(self.port, path)[1]
             for marker in (b':root[data-submenu-dismissed="true"] .site-nav-settings .site-nav-submenu',
                            b"mt-submenu-dismissed",
@@ -2231,7 +2269,7 @@ class InViewBackButtonTests(ServerCase):
     ships the arrow greyed out (disabled) instead of hiding it."""
 
     def test_back_button_code_ships_on_every_page(self):
-        for path in ("/", "/logs.html"):
+        for path in ("/", "/logs"):
             body = raw_get(self.port, path)[1]
             for marker in (b"mt-back-btn", b"function renderBackButton()",
                            b".mt-back-btn[disabled]",

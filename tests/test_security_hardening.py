@@ -290,7 +290,7 @@ class HeaderAndErrorTests(ServerCase):
         return status, headers, body
 
     def test_security_headers_on_pages_api_and_errors(self):
-        for path in ("/", "/test.html", "/config", "/api/runs", "/health", "/static/nope",
+        for path in ("/", "/test", "/test.html", "/config", "/api/runs", "/health", "/static/nope",
                      "/no-such-page"):
             status, headers, _ = self.head_of(path)
             self.assertEqual(headers.get("x-content-type-options"), "nosniff", path)
