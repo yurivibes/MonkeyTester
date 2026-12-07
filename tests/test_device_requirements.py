@@ -6,6 +6,8 @@ import argparse
 import io
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -571,6 +573,99 @@ class BuildPageTests(ServerCase):
             self.assertIn(needle, page)
         # Unmet DEVICE lines warn but never block the start (user ticks override).
         self.assertNotIn("Fix the missing DEVICE requirements", page)
+        # The controller's state check: coloured State box, Locked warns, Error blocks.
+        for needle in ('id="device-locked"', "Locked devices", "function stateCell(d)",
+                       "function updateLockedNotice()", "tickedWithCheck('error')",
+                       ".device-state.dev-ok { background: var(--pass); }",
+                       ".device-state.dev-locked { background: var(--warn); }",
+                       ".device-state.dev-error { background: var(--fail); }"):
+            self.assertIn(needle, page)
+
+    def test_devices_pass_the_controllers_check_through(self):
+        """/devices keeps each entry's `check` as the controller sent it, and
+        shut down entries stay without one."""
+        server, url = fake_mobile_controller.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with patch.dict(os.environ, {"CONTROLLER_URL": url}):
+            devices = {d["id"]: d for d in self.get_json("/devices")}
+        self.assertEqual(devices[PHONE["id"]]["check"], {"status": "ok", "reason": ""})
+        self.assertEqual(devices[IPHONE["id"]]["check"], {"status": "locked", "reason": "passcode lock"})
+        self.assertEqual(devices[SIM["id"]]["check"], {"status": "ok", "reason": ""})
+        self.assertNotIn("check", devices[AVD["id"]])
+        error = app.device_for_ui(fake_mobile_controller.ERROR_DEVICE, names={})
+        self.assertEqual(error["check"], {"status": "error", "reason": "adb: device offline"})
+
+
+def build_page_functions(*names):
+    """The named top-level `function`s (and the STATE_NAMES/CHECK_NAMES maps)
+    from build.html's script, for running under node."""
+    src = (Path(app.__file__).resolve().parent / "build.html").read_text()
+    out = []
+    for const in ("STATE_NAMES", "CHECK_NAMES"):
+        out.append(re.search(r"(?m)^const " + const + r" = .*;$", src).group(0))
+    for name in names:
+        m = re.search(r"(?ms)^function " + name + r"\(.*?^}$", src)
+        assert m, name
+        out.append(m.group(0))
+    return "\n".join(out)
+
+
+@unittest.skipUnless(shutil.which("node"), "node not installed")
+class BuildPageDeviceCheckTests(unittest.TestCase):
+    """build.html's State cell and Build & Test blocker, run under node."""
+
+    def run_js(self, devices, ticked, body):
+        js = ("function escapeHtml(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;')"
+              ".replace(/>/g, '&gt;'); }\n"
+              "function attr(s) { return escapeHtml(s || '').replace(/\"/g, '&quot;'); }\n"
+              "const PLATFORM_NAMES = { android: 'Android', ios: 'iOS' };\n"
+              "const deviceList = " + json.dumps(devices) + ";\n"
+              "function tickedDevices() { return " + json.dumps(ticked) + "; }\n"
+              "function requirementsKnown() { return true; }\n"
+              "function unbuildableTicked() { return []; }\n"
+              "function checked() { return ['android', 'ios']; }\n"
+              + build_page_functions("deviceCheck", "stateCell", "deviceLabel", "tickedWithCheck",
+                                     "startBlocker")
+              + "\nconsole.log(JSON.stringify(" + body + "));\n")
+        res = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=30)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        return json.loads(res.stdout)
+
+    def dev(self, id, state, check=None, name=None):
+        d = {"id": id, "platform": "android", "state": state, "friendly_name": name or id}
+        if check:
+            d["check"] = {"status": check[0], "reason": check[1]}
+        return d
+
+    def test_state_cells(self):
+        devices = [self.dev("ok", "available", ("ok", "")), self.dev("sim", "booted", ("ok", "")),
+                   self.dev("lk", "available", ("locked", "passcode lock")),
+                   self.dev("er", "booted", ("error", "adb: device <offline>")),
+                   self.dev("old", "available"), self.dev("oldsim", "booted"),
+                   self.dev("off", "shutdown"), self.dev("up", "booting"),
+                   # A check on a non-available state is ignored.
+                   self.dev("odd", "shutdown", ("error", "x"))]
+        cells = self.run_js(devices, [], "deviceList.map(stateCell)")
+        self.assertEqual(cells, [
+            '<td class="dt-state"><span class="device-state dev-ok">Available</span></td>',
+            '<td class="dt-state"><span class="device-state dev-ok">Available</span></td>',
+            '<td class="dt-state" title="passcode lock"><span class="device-state dev-locked" '
+            'title="passcode lock">Locked</span></td>',
+            '<td class="dt-state" title="adb: device &lt;offline&gt;"><span class="device-state dev-error" '
+            'title="adb: device &lt;offline&gt;">Error</span></td>',
+            '<td class="dt-state">Available</td>', '<td class="dt-state">Booted</td>',
+            '<td class="dt-state">Shut down</td>', '<td class="dt-state">Booting</td>',
+            '<td class="dt-state">Shut down</td>'])
+
+    def test_a_ticked_error_device_blocks_and_a_locked_one_does_not(self):
+        devices = [self.dev("ok", "available", ("ok", ""), "moto"),
+                   self.dev("lk", "available", ("locked", "passcode lock"), "iPhone"),
+                   self.dev("er", "available", ("error", "adb: device offline"), "Pixel")]
+        self.assertEqual(self.run_js(devices, ["ok", "lk"], "startBlocker()"), "")
+        self.assertEqual(self.run_js(devices, ["ok", "er"], "startBlocker()"),
+                         "Pixel is in Error (adb: device offline); untick it")
+        self.assertEqual(self.run_js(devices, ["lk"], "tickedWithCheck('locked').map(d => d.id)"), ["lk"])
 
 
 if __name__ == "__main__":

@@ -7,7 +7,9 @@ POST /devices/<id>/actions and POST /devices/<id>/apps (both recorded; see
 do_POST), and GET /devices/<id>/frame (a tiny 1080x2388 PNG, FRAME; counted
 in `frames`). Every other route is 404. Not a test module (no test_
 prefix). Also runnable on its own for a scratch viewer:
-`python3 tests/fake_mobile_controller.py <port>` (loopback only).
+`python3 tests/fake_mobile_controller.py <port> [--error-device]` (loopback
+only). Available/booted entries carry the controller's state `check`
+({status: ok|locked|error, reason}); shut down ones don't.
 """
 import json
 import sys
@@ -17,16 +19,24 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 DEVICES = [
     {"id": "ZA2235GDS8", "platform": "android", "kind": "physical", "model": "moto g power",
-     "name": None, "state": "available"},
+     "name": None, "state": "available", "check": {"status": "ok", "reason": ""}},
     {"id": "avd-MT_Pixel_9_API_36", "platform": "android", "kind": "emulator",
      "model": "sdk_gphone64_arm64", "name": "MT_Pixel_9_API_36", "state": "shutdown"},
     {"id": "00008030-000C50D42EE3802E", "platform": "ios", "kind": "physical",
-     "model": "iPhone SE (iPhone12,8)", "name": "Server\u2019s iPhone", "state": "available"},
+     "model": "iPhone SE (iPhone12,8)", "name": "Server\u2019s iPhone", "state": "available",
+     "check": {"status": "locked", "reason": "passcode lock"}},
     {"id": "5A1C0F7E-2B3D-4E5F-8A9B-0C1D2E3F4A5B", "platform": "ios", "kind": "simulator",
-     "model": "iPhone 16", "name": "iPhone 16", "state": "booted"},
+     "model": "iPhone 16", "name": "iPhone 16", "state": "booted", "check": {"status": "ok", "reason": ""}},
     {"id": "6B2D1A8F-3C4E-4F60-9BAC-1D2E3F4A5B6C", "platform": "ios", "kind": "simulator",
      "model": "iPhone SE (3rd generation)", "name": "iPhone SE (3rd generation)", "state": "shutdown"},
 ]
+
+# A phone whose state check failed (`check` error). Not in DEVICES (tests
+# count those); `python3 tests/fake_mobile_controller.py <port> --error-device`
+# adds it for a scratch viewer.
+ERROR_DEVICE = {"id": "1A2B3C4D5E", "platform": "android", "kind": "physical", "model": "Pixel 7",
+                "name": None, "state": "available",
+                "check": {"status": "error", "reason": "adb: device offline"}}
 
 
 def _png(width, height):
@@ -150,7 +160,10 @@ def start(devices=None):
 
 
 if __name__ == "__main__":
-    port = int(sys.argv[1]) if len(sys.argv) > 1 else 8095
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    port = int(args[0]) if args else 8095
+    if "--error-device" in sys.argv:
+        FakeMobileController.devices = DEVICES + [ERROR_DEVICE]
     httpd = ThreadingHTTPServer(("127.0.0.1", port), FakeMobileController)
     httpd.daemon_threads = True
     print(f"fake Mobile Controller on http://127.0.0.1:{port}", flush=True)
