@@ -3340,7 +3340,9 @@ def parse_summary_stats(summary):
 # /api/theme, and GET /ci/submit.py (the upload script build plugins fetch;
 # it is this repo's own source). The CI endpoints also take the CI token, and
 # the runner posts press events with its own per-start token.
-PUBLIC_GET = {"/health", "/login", "/login.html", "/api/auth/status", "/api/theme", "/ci/submit.py"}
+PUBLIC_GET = {"/health", "/login", "/api/auth/status", "/api/theme", "/ci/submit.py"}
+# An old /<page>.html URL (one path segment); _redirect_html_page 301s it.
+HTML_PAGE_RE = re.compile(r"^/([A-Za-z0-9_-]+)\.html$")
 PUBLIC_POST = {"/api/login", "/api/logout", "/api/theme"}
 # Not pages: an unauthenticated request gets 401 JSON instead of a redirect.
 API_PREFIXES = ("/api/", "/static/", "/stream/", "/convert-video/")
@@ -3684,6 +3686,8 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
         if has_path_traversal(parsed.path):
             self.send_json_status(400, {"error": "invalid path"})
             return
+        if self._redirect_html_page(parsed):
+            return
         if not self._authorize("GET"):
             return
 
@@ -3698,66 +3702,66 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
         # Serve HTML pages
         if path == "/" or path == "":
             self.serve_page("index.html")
-        elif path == "/dashboard" or path == "/dashboard.html":
+        elif path == "/dashboard":
             self.serve_page("index.html")
-        elif path == "/test.html":
+        elif path == "/test":
             self.serve_page("test.html")
-        elif path == "/test-b.html":
+        elif path == "/test-b":
             self.serve_page("test.html")
-        elif path == "/logs.html":
+        elif path == "/logs":
             self.serve_page("logs.html")
-        elif path == "/player.html" or path == "/player":
+        elif path == "/player":
             self.serve_page("player.html")
-        elif path == "/device-config" or path == "/device-config.html":
+        elif path == "/device-config":
             # Retired page: the Device Config options now live in their own
             # section on the Plugins page. Old bookmarks redirect, not 404.
             self.send_response(302)
             self.send_header("Location", "/plugins")
             self.end_headers()
-        elif path == "/configuration.html" or path == "/configuration":
+        elif path == "/configuration":
             # Old Device Config URL; the section now lives on /plugins.
             self.send_response(302)
             self.send_header("Location", "/plugins")
             self.end_headers()
-        elif path == "/config" or path == "/config.html":
+        elif path == "/config":
             # Configuration: Build & Test + Test Variables. The old single Settings
             # page was split into one page per settings section.
             self.serve_page("config.html")
-        elif path == "/appearance" or path == "/appearance.html":
+        elif path == "/appearance":
             # Retired: the Light Mode toggle now lives on the Configuration page.
             self.send_response(302)
             self.send_header("Location", "/config")
             self.end_headers()
-        elif path == "/plugins" or path == "/plugins.html":
+        elif path == "/plugins":
             self.serve_page("plugins.html")
         elif path.startswith("/plugins/docs/"):
             # A plugin's documentation page, fetched from the plugin by the
             # viewer (the /plugins rows' Documentation link opens it).
             self.serve_plugin_docs(path[len("/plugins/docs/"):])
-        elif path == "/models" or path == "/models.html":
+        elif path == "/models":
             # The model picker now lives inside the Device Plugins panel:
             # clicking the AI plugin row configures it there. Old bookmarks
             # redirect instead of 404.
             self.send_response(302)
             self.send_header("Location", "/plugins")
             self.end_headers()
-        elif path == "/copilot" or path == "/copilot.html":
+        elif path == "/copilot":
             # GitHub Copilot is configured on the AI plugin now (its Configure
             # panel inside Device Plugins). Old bookmarks redirect.
             self.send_response(302)
             self.send_header("Location", "/plugins")
             self.end_headers()
-        elif path == "/run-status" or path == "/run-status.html":
+        elif path == "/run-status":
             self.serve_page("run-status.html")
-        elif path == "/settings.html" or path == "/settings":
+        elif path == "/settings":
             # Retired: the settings sections are one page each (see NAV_SETTINGS_LINKS).
             self.send_response(302)
             self.send_header("Location", "/config")
             self.end_headers()
-        elif path == "/build.html" or path == "/build":
+        elif path == "/build":
             # Builds start through the project's build plugin.
             self.serve_page("build.html")
-        elif path == "/login" or path == "/login.html":
+        elif path == "/login":
             # Public. Already signed in: straight on to the app.
             if self.auth_user:
                 self.send_response(302)
@@ -3765,7 +3769,7 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
                 self.end_headers()
             else:
                 self.serve_page("login.html")
-        elif path == "/users" or path == "/users.html":
+        elif path == "/users":
             # Settings → Users: admins only.
             if self.auth_user.get("role") != "admin":
                 self.send_text_status(403, "Only an admin can manage users.\n")
@@ -3791,7 +3795,7 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
                 self.send_json_status(404, {"error": "run not found"})
                 return
             host = self.headers.get("Host", "")
-            self.send_json({"run": run, "url": f"http://{host}/test.html?run={run[len('run_'):]}",
+            self.send_json({"run": run, "url": f"http://{host}/test?run={run[len('run_'):]}",
                             **get_run_result(run)})
         elif path.startswith("/api/runs/") and path.endswith("/downloads"):
             # test.html Download menu: snapshot candidates + the run's apps.
@@ -3991,7 +3995,7 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
             self.send_json(get_dashboard_data(period, rng, project))
 
         # Live stream — proxied from the Mobile Controller
-        elif path == "/stream.html":
+        elif path == "/stream":
             self.serve_page("stream.html")
         elif path.startswith("/stream/"):
             self.proxy_device_stream(unquote(path[len("/stream/"):]))
@@ -4114,14 +4118,34 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
         self.add_cors_headers()
         self.end_headers()
 
+    def _redirect_html_page(self, parsed):
+        """Page URLs have no extension (/test, /stream, /config, ...). An old
+        /<page>.html link or bookmark gets a 301 to the clean URL, query kept
+        (/test.html?run=12 -> /test?run=12, /index.html -> /). Runs before the
+        login gate: the redirect says nothing a page URL doesn't."""
+        m = HTML_PAGE_RE.match(parsed.path)
+        if not m:
+            return False
+        name = m.group(1)
+        target = "/" if name == "index" else "/" + name
+        if parsed.query:
+            target += "?" + parsed.query
+        self.send_response(301)
+        self.send_header("Location", target)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+        return True
+
     def do_HEAD(self):
+        parsed = urlparse(self.path)
+        if self._redirect_html_page(parsed):
+            return
         if not self._authorize("HEAD"):
             return
-        parsed = urlparse(self.path)
         path = parsed.path.rstrip("/")
         if path == "/" or path == "":
             self._head_page("index.html")
-        elif path == "/stream.html" or path == "/stream":
+        elif path == "/stream":
             self._head_page("stream.html")
         else:
             self._head_page("index.html")
@@ -6985,17 +7009,17 @@ const NAV_ICONS = {
     users: '<circle cx="9" cy="8" r="3"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6"/><circle cx="17" cy="9" r="2.5"/><path d="M16 14.2c2.8.4 5 2.8 5 5.8"/>',
 };
 const NAV_LINKS = [
-    { href: '/dashboard', label: 'Dashboard', icon: 'dashboard', paths: ['/', '/dashboard', '/dashboard.html', '/test.html', '/test-b.html', '/logs.html', '/player.html', '/player'] },
-    { href: '/stream.html', label: 'Devices', icon: 'devices', paths: ['/stream.html', '/stream'] },
-    { href: '/build.html', label: 'Build & Test', icon: 'build', paths: ['/build.html', '/build'], startsRun: true },
+    { href: '/dashboard', label: 'Dashboard', icon: 'dashboard', paths: ['/', '/dashboard', '/test', '/test-b', '/logs', '/player'] },
+    { href: '/stream', label: 'Devices', icon: 'devices', paths: ['/stream'] },
+    { href: '/build', label: 'Build & Test', icon: 'build', paths: ['/build'], startsRun: true },
 ];
 // The Settings sidebar opens its first entry.
 const NAV_SETTINGS_LINKS = [
-    { href: '/config', label: 'Configuration', icon: 'configuration', paths: ['/config', '/config.html'] },
-    { href: '/plugins', label: 'Plugins', icon: 'plugins', paths: ['/plugins', '/plugins.html'] },
-    { href: '/run-status', label: 'Run Status', icon: 'status', paths: ['/run-status', '/run-status.html'] },
+    { href: '/config', label: 'Configuration', icon: 'configuration', paths: ['/config'] },
+    { href: '/plugins', label: 'Plugins', icon: 'plugins', paths: ['/plugins'] },
+    { href: '/run-status', label: 'Run Status', icon: 'status', paths: ['/run-status'] },
     // Admins only (the server answers 403 to everyone else).
-    { href: '/users', label: 'Users', icon: 'users', paths: ['/users', '/users.html'], adminOnly: true },
+    { href: '/users', label: 'Users', icon: 'users', paths: ['/users'], adminOnly: true },
 ];
 
 function navIcon(name) {
@@ -7111,7 +7135,7 @@ function renderBackButton() {
         if (stale) stale.remove();
         return;
     }
-    const onHome = path === '/' || path === '/dashboard' || path === '/dashboard.html';
+    const onHome = path === '/' || path === '/dashboard';
     let btn = document.getElementById('mt-back-btn');
     if (!btn) {
         btn = document.createElement('button');

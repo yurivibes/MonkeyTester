@@ -197,11 +197,11 @@ Without saved settings the runner uses `VISION_MODEL_API_URL` and `VISUAL_MODEL_
 
 To run the tests, see [Install → Verify](#verify).
 
-- **New test:** start it from Build & Test (`/build.html`): choose the platforms and cases, and the
+- **New test:** start it from Build & Test (`/build`): choose the platforms and cases, and the
   build's runs attach to it (setup: [Build & Test](#build--test)). The viewer lists devices from the controller, which installs the built app.
 - **Live view:** Android runs show a live MJPEG stream. iOS has no stream, so the
   run page polls a fresh screenshot.
-- **Devices page (`/stream.html`, "Devices" in the sidebar):** pick a device to watch and
+- **Devices page (`/stream`, "Devices" in the sidebar):** pick a device to watch and
   drive it from the browser. Click or tap = tap, drag = swipe (duration follows the drag,
   100–2000 ms), hold still for 0.5 s = long-press (duration ≈ hold time). Home/Back/Recents/
   Swipe back buttons (the Mobile Controller's actions, as in the `MOBILE:` steps; Back and
@@ -290,7 +290,7 @@ DIFF: SNAPSHOT eula mask=status_bar
 
 ## Build & Test
 
-Build & Test (`/build.html`) builds a branch of your app and tests the result on
+Build & Test (`/build`) builds a branch of your app and tests the result on
 the devices. The build runs on the **build plugin's** own host — a Mac builds
 Android and iOS, a Linux host Android only — never on the viewer. MonkeyTester
 never talks to a code host itself: a **build plugin**, a separate service that

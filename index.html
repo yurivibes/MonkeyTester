@@ -297,9 +297,9 @@ function runDisplayLabel(name) {
     return String(name).replace(/^run_/, '#');
 }
 
-// test.html takes the bare run number: run_12 -> test.html?run=12.
+// The run page takes the bare run number: run_12 -> /test?run=12.
 function runPageUrl(name) {
-    return 'test.html?run=' + encodeURIComponent(String(name).replace(/^run_(?=\d+$)/, ''));
+    return '/test?run=' + encodeURIComponent(String(name).replace(/^run_(?=\d+$)/, ''));
 }
 
 async function showRuns() {
