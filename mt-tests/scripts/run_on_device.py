@@ -573,6 +573,9 @@ def main():
     unavailable = {}      # test file -> why its case can't run
     per_device = {}       # device id -> test files it runs
     wait_note = None
+    # Hand-picked devices (--device) override the cases' DEVICE lines: each
+    # one runs every case, and a line no picked device meets is ignored.
+    picked = bool(args.device)
     if test_files:
         devices, chosen, wait_note = wait_for_run_devices(
             list(args.device), case_requirements(test_files),
@@ -595,8 +598,14 @@ def main():
                 core.save_run_metadata(branch=(args.branch or "").strip() or None)
                 core.initialize_run_progress("failed", error)
                 sys.exit(1)
+        # None of the picked devices left: plan from the DEVICE lines, so the
+        # stand-in entry says why each test can't run.
+        picked = picked and bool(run_devices)
         per_device, unavailable = core.plan_device_tests(
-            test_files, run_devices, device_requirements.read_device_names())
+            test_files, run_devices, device_requirements.read_device_names(), picked=picked)
+        if picked:
+            print(f"  [{core._ts()}] Devices picked by hand: each runs every case "
+                  "(the cases' DEVICE lines only preselect devices)")
         for tf, reason in unavailable.items():
             print(f"  [{core._ts()}] UNAVAILABLE {core.test_name_of(tf)}: {reason}")
         tested = []
