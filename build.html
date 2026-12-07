@@ -75,6 +75,16 @@
 .device-problems strong { color: var(--warn); }
 .device-problems ul { margin: 6px 0 0 18px; padding: 0; }
 .device-problems li { margin: 2px 0; overflow-wrap: anywhere; }
+.device-locked { border-color: var(--warn); }
+.device-locked strong { color: var(--warn); }
+.device-locked ul { margin: 6px 0 0 18px; padding: 0; }
+.device-locked li { margin: 2px 0; overflow-wrap: anywhere; }
+/* State cell: a box from the controller's `check` (Available green, Locked
+   yellow, Error red); Shut down / Booting and unchecked devices stay plain text. */
+.device-state { display: inline-block; padding: 1px 8px; border-radius: 4px; font-weight: 600; color: var(--on-status); }
+.device-state.dev-ok { background: var(--pass); }
+.device-state.dev-locked { background: var(--warn); }
+.device-state.dev-error { background: var(--fail); }
 @keyframes build-pulse { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--running) 50%, transparent); } 70% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--running) 0%, transparent); } 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--running) 0%, transparent); } }
 </style>
 </head>
@@ -131,6 +141,7 @@
             </table></div>
         </div>
         <div id="device-problems" class="notice device-problems" role="status" hidden><strong>DEVICE lines not met</strong> — the run still uses the ticked devices.<ul id="device-problems-list"></ul></div>
+        <div id="device-locked" class="notice device-locked" role="status" hidden><strong>Locked devices</strong> — a warning only, they stay in the run.<ul id="device-locked-list"></ul></div>
         <div id="device-unknown" class="notice" hidden>The build plugin didn't report the cases' DEVICE lines, so no device is ticked for you and missing devices can't be checked here. Tick devices to choose them, or leave them all unticked and the run picks devices from every case's DEVICE lines.</div>
         <div id="recipes-missing" hidden></div>
         <button type="submit" class="btn-run" id="start-btn">Build &amp; Test</button>
@@ -339,7 +350,37 @@ function deviceRow(d) {
             escapeHtml(d.friendly_name || d.id) + '</td>' +
         '<td title="' + attr(d.model || '') + '">' + escapeHtml(d.model || '—') + '</td>' +
         '<td>' + (deviceKind(d) === 'virtual' ? 'Virtual' : 'Physical') + '</td>' +
-        '<td>' + escapeHtml(STATE_NAMES[d.state] || d.state || '—') + '</td></tr>';
+        stateCell(d) + '</tr>';
+}
+// The controller's `check` of an available/booted device (status ok,
+// locked or error, plus a reason): ok shows Available (green), locked Locked
+// (yellow), error Error (red). No `check` (older controller, first probe
+// pending) or another state: the plain state name, no colour.
+const CHECK_NAMES = { ok: 'Available', locked: 'Locked', error: 'Error' };
+function deviceCheck(d) {
+    const c = (d.state === 'available' || d.state === 'booted') && d.check;
+    return c && CHECK_NAMES[c.status] ? { status: c.status, reason: c.reason || '' } : null;
+}
+function stateCell(d) {
+    const c = deviceCheck(d);
+    if (!c) return '<td class="dt-state">' + escapeHtml(STATE_NAMES[d.state] || d.state || '—') + '</td>';
+    const title = c.status === 'ok' ? '' : ' title="' + attr(c.reason || CHECK_NAMES[c.status]) + '"';
+    return '<td class="dt-state"' + title + '><span class="device-state dev-' + c.status + '"' + title + '>' +
+        CHECK_NAMES[c.status] + '</span></td>';
+}
+function deviceLabel(d) { return d.friendly_name || d.id; }
+// Ticked devices whose check is `status` (locked/error).
+function tickedWithCheck(status) {
+    const ids = new Set(tickedDevices());
+    return deviceList.filter(d => ids.has(d.id) && (deviceCheck(d) || {}).status === status);
+}
+// A ticked Locked device only warns: the run tries to unlock it.
+function updateLockedNotice() {
+    const locked = tickedWithCheck('locked');
+    document.getElementById('device-locked-list').innerHTML = locked.map(d =>
+        '<li>' + escapeHtml(deviceLabel(d) + ' is locked' + (deviceCheck(d).reason ? ' (' + deviceCheck(d).reason + ')' : '') +
+            '; the run tries to unlock it') + '</li>').join('');
+    document.getElementById('device-locked').hidden = !locked.length;
 }
 
 // Re-renders the device tables, the platforms, the problems box and the
@@ -361,6 +402,7 @@ function refreshDevices(retick) {
     document.getElementById('device-problems-list').innerHTML = problems.map(p => '<li>' + escapeHtml(p) + '</li>').join('');
     document.getElementById('device-problems').hidden = !problems.length;
     document.getElementById('device-unknown').hidden = !(caseData && !known && caseData.cases && caseData.cases.length);
+    updateLockedNotice();
     updateStartButton();
 }
 
@@ -401,10 +443,13 @@ function unbuildableTicked() {
 }
 
 // Build & Test needs at least one ticked device when the cases' DEVICE
-// lines are known, no ticked device of a platform it can't build, and a
+// lines are known, no ticked device in Error (controller check), no ticked device of a platform it can't build, and a
 // platform to build. Unmet DEVICE lines are only a warning.
 function startBlocker() {
     if (requirementsKnown() && !tickedDevices().length) return 'Tick at least one device';
+    const broken = tickedWithCheck('error');
+    if (broken.length) return broken.map(d => deviceLabel(d) + ' is in Error' +
+        (deviceCheck(d).reason ? ' (' + deviceCheck(d).reason + ')' : '')).join('; ') + '; untick ' + (broken.length > 1 ? 'them' : 'it');
     const bad = unbuildableTicked();
     if (bad.length) return 'This project can\'t build ' + bad.map(p => PLATFORM_NAMES[p] || p).join(', ') + ' here; untick those devices';
     if (!checked('platform').length) return 'Pick at least one platform';
@@ -424,6 +469,7 @@ for (const p of ['android', 'ios']) {
         if (e.target.name !== 'device') return;
         ticks[e.target.value] = e.target.checked;
         syncPlatforms();
+        updateLockedNotice();
         updateStartButton();
     });
 }
