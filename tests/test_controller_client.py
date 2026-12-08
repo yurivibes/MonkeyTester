@@ -152,6 +152,14 @@ class ControllerClientTests(unittest.TestCase):
         self.assertEqual(client.mobile_action("home")[0], False)
         self.assertFalse(client.keyevent(3))
 
+    def test_click_sends_count_only_for_multi_taps(self):
+        client.click(5, 6)
+        client.click(5, 6, count=3)
+        taps = [c[1:] for c in Stub.calls if c[1].endswith("/actions")]
+        self.assertEqual(taps[-2:], [
+            ("/devices/1.1.1.1:5/actions", {"action": "tap", "x": 5, "y": 6}),
+            ("/devices/1.1.1.1:5/actions", {"action": "tap", "x": 5, "y": 6, "count": 3})])
+
     def test_delete_uses_the_delete_action(self):
         client.delete_selected(count=2)
         self.assertEqual(Stub.calls[-1][1:], ("/devices/1.1.1.1:5/actions", {"action": "delete", "count": 2}))

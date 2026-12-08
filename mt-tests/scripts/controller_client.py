@@ -278,10 +278,13 @@ def _action(name, **params):
     return _action_result(name, **params)[0]
 
 
-def click(x, y):
-    """Tap at device-pixel coordinates."""
-    print(f"  [{_ts()}] CLICK: ({x}, {y})")
-    ok = _action("tap", x=int(x), y=int(y))
+def click(x, y, count=1):
+    """Tap at device-pixel coordinates; count > 1 taps that many times in one
+    controller request (needs a Mobile Controller with tap `count`)."""
+    count = int(count)
+    print(f"  [{_ts()}] CLICK: ({x}, {y})" + (f" x{count}" if count > 1 else ""))
+    params = {"count": count} if count > 1 else {}
+    ok = _action("tap", x=int(x), y=int(y), **params)
     try:
         import press_events
         w, h = _cached_screen_size()

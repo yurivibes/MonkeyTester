@@ -252,7 +252,8 @@ refuses a lowercase name with 400 `bad_request`) and may not be a built-in step 
 `PLUGIN: <name> <action>` step was removed: it is a parse error naming the replacement.
 The vision steps run under the AI plugin's name (default `AI`, renamable):
 `AI: VERIFY <text>`, `AI: CLICK <text>`, `AI: INPUT <field> "<text>"` — bare `VERIFY:`,
-`CLICK:` and `INPUT:` are parse errors. Any other action after the AI's name (e.g.
+`CLICK:` and `INPUT:` are parse errors. `AI: CLICK <text> TIMES <n>` finds the element once and
+taps it n times (1-10) in one request, for gestures like a triple tap. Any other action after the AI's name (e.g.
 `AI: set-model …`) is relayed to the AI plugin. The runner reads the AI's current name from
 its `/health` at run start (falling back to `AI`, and saying so in the log).
 The Settings page lists the active plugins with their live state, capabilities and

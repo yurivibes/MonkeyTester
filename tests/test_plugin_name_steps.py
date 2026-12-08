@@ -110,6 +110,29 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(find.call_args[0][1], "Login button")
         core.controller.click.assert_called_once_with(10, 20)
 
+    def test_ai_click_times_taps_n_times_after_one_lookup(self):
+        core.controller.click.return_value = True
+        with patch.object(core.vision_analyzer, "find_element",
+                          return_value={"found": True, "coordinates": [10, 20]}) as find:
+            self.assertTrue(self.run_line("AI: CLICK the word EcoNet at the top TIMES 3"))
+        find.assert_called_once()
+        self.assertEqual(find.call_args[0][1], "the word EcoNet at the top")
+        core.controller.click.assert_called_once_with(10, 20, count=3)
+
+    def test_ai_click_times_failed_taps_fail_the_step(self):
+        core.controller.click.return_value = False
+        with patch.object(core.vision_analyzer, "find_element",
+                          return_value={"found": True, "coordinates": [10, 20]}):
+            self.assertFalse(self.run_line("AI: CLICK Logo times 2"))
+
+    def test_ai_click_times_out_of_range_fails_without_a_lookup(self):
+        with patch.object(core.vision_analyzer, "find_element") as find:
+            self.assertFalse(self.run_line("AI: CLICK Logo TIMES 0"))
+            self.assertFalse(self.run_line("AI: CLICK Logo TIMES 11"))
+            self.assertFalse(self.run_line("AI: CLICK TIMES 3"))
+        find.assert_not_called()
+        core.controller.click.assert_not_called()
+
     def test_ai_verify_runs_verify_element(self):
         with patch.object(core.vision_analyzer, "verify_element",
                           return_value={"found": True, "confidence": 0.9}) as verify:
