@@ -51,7 +51,7 @@ Other hardware is reached through **device plugins**: separate services, each ow
 kind of hardware, that implement the contract in `PLUGIN_API.md` (health, devices,
 actions with param schemas, and jobs). MonkeyTester-Plugin-Esp32 (port 8091, Linux or Mac) is the
 first. Tests call them with steps named after the plugin (`ESP32-SERVER: expect`); the plugins to use come from the `plugins`
-map in `Run/config.json` (Settings → Device Plugins; a `MT_PLUGINS` environment variable
+map in `Run/config.json` (Settings → Plugins, Test Plugins section; a `MT_PLUGINS` environment variable
 is imported into that map once at viewer start and ignored after that).
 
 Builds are reached through **build plugins**: separate services that implement
@@ -75,7 +75,9 @@ build system needs only a plugin that implements the same contract.
 
 ```
 TestViewerHandler (HTTP request handler)
-  ├─ GET: pages (index, test, logs, player, stream, config, device-config→plugins redirect, appearance→config redirect, plugins, models, run-status)
+  ├─ GET: pages (index/dashboard, test, logs, player, stream, build, config, plugins, plugins/docs/<name>, run-status, users, login;
+  │        redirects: device-config, configuration, models, copilot → plugins; appearance, settings → config;
+  │        any old /<page>.html → 301 to the extensionless URL)
   ├─ GET: API endpoints (runs, test data, metadata, dashboard)
   ├─ POST: /api/run-test (build plugin upload of app + tests for a known build, launch run_on_device.py)
   ├─ POST: /api/config, /api/config/devices
@@ -83,6 +85,8 @@ TestViewerHandler (HTTP request handler)
   ├─ Controller proxies: /devices, /api/devices/events, /stream/{id}, /api/frame/{id},
   │                      /api/device-screen/{id}, POST /api/device-action/{id}
   ├─ Upload app: POST /api/apps, POST /api/apps/{entry_id}/install (staged until installed)
+  ├─ Record test: /api/record/* (recorder.py; steps from the AI plugin, Open PR via the build plugin)
+  ├─ Plugins: /api/plugins, /api/config/plugins*, /api/config/controller, GET /plugins/docs/<name>
   ├─ Health: /health (open), /api/status (each dependency's state)
   └─ Static file serving: /static/<run>/<path>, /convert-video/<run>/<video>
 ```
@@ -210,8 +214,10 @@ Recordings are made on the controller and downloaded to the run's `outputs/` whe
 | File | Purpose |
 |------|---------|
 | `Conf/device_names.json` | Device id → friendly name |
-| `Run/config.json` | Viewer config (video_size, etc.) |
-| `build_config.json` | Build & Test: build plugins `{name: {url, token}}` and projects `[{repo, plugin, branch}]` (0600, git-ignored) |
+| `Run/config.json` | Viewer config: video size, theme, Test Variables, the `plugins` map (device and build plugin registrations), the AI plugin address (`visual_plugin_url`) and pairing token, the Mobile Controller address (`controller_url`) |
+| `build_config.json` | Build & Test projects `[{repo, plugin, branch}]` (0600, git-ignored) |
+| `auth_config.json` | Accounts and sessions (0600, git-ignored) |
+| `service_tokens.json` | CI token and the tokens the viewer sends to the Mobile Controller and plugins (0600, git-ignored) |
 | `Run/.builds/` | Build records, one `build_<12 hex>.json` per Build & Test build |
 | `Run/.uploads/` | Transient staging for web-uploaded apps and tests |
 | `Run/apps/` | Devices page uploads staged until installed (deleted by the install call, or after 1 h), one `<entry_id>/` dir each (`app.apk`/`app.ipa` + `meta.json`) |
@@ -243,14 +249,14 @@ answer arrives first.
 posts to the plugin's `/v1/chat/completions` with the pairing token, and the plugin answers with
 its local model, forwards to a remote OpenAI-compatible server (Remote server: address, model,
 resize switch and optional API key, all stored by the plugin), or forwards to GitHub Copilot
-(Settings → Device Plugins → AI → Configure). The plugin's own address is set on
-the same page and stored in `Run/config.json` as `visual_plugin_url` — the one source for the
+(Settings → Plugins → AI → Configure). The plugin's own address is added on
+the same page (Test Plugins Add row) and stored in `Run/config.json` as `visual_plugin_url` — the one source for the
 viewer and the runner — except in managed mode, where a launcher app passes
 `MT_MANAGED_AI_PLUGIN_URL` + `MT_MANAGED_AI_PLUGIN_TOKEN` (both required) and those win in the
 viewer and the runner (inherited env) without being written to config.json; the panel then shows
 the address read-only and the API refuses address/token edits with 409. An `AI` (or legacy `monkeytester-ai`) entry in
-`MT_PLUGINS` is imported once at viewer start (logged, skipped in managed mode) and then ignored; the other device plugins are registered in the **Manage
-device plugins** box on that Settings page (the `plugins` map in `Run/config.json`; a
+`MT_PLUGINS` is imported once at viewer start (logged, skipped in managed mode) and then ignored; the other device plugins are added on the same **Test Plugins**
+Add row (the `plugins` map in `Run/config.json`; a
 `MT_PLUGINS` environment variable is imported into that map once at viewer start and
 ignored after that). The plugin keeps the GitHub sign-in; the viewer stores no GitHub token and has no
 Copilot code. A config.json still saying `visual_provider: "copilot"` stops the runner at start.

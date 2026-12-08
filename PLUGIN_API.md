@@ -12,7 +12,7 @@ Implementations:
 | `ESP32-SENSOR` | MonkeyTester-Plugin-Esp32 | 8091 |
 | `ESP32-SERVER` | MonkeyTester-Plugin-Server | 8093 |
 | `DIFF` | MonkeyTester-Plugin-Diff | 8095 (`DIFF: SNAPSHOT …`, `DIFF: ASSERT_LAYOUT …`; see SNAPSHOTS.md) |
-| `AI` | MonkeyTester-Plugin-AI | 8091 (on the Mac, e.g. `http://192.168.1.20:8091`, an example address; use your Mac's); address set in Settings → Device Plugins, not `MT_PLUGINS` |
+| `AI` | MonkeyTester-Plugin-AI | 8091 (on the Mac, e.g. `http://192.168.1.20:8091`, an example address; use your Mac's); added on Settings → Plugins (Test Plugins Add row) and stored as `visual_plugin_url`, not in the `plugins` map |
 
 The Mobile Controller still uses its own API (`API.md` in that repo); moving it onto
 this contract is a later step.
@@ -45,13 +45,12 @@ token as `Authorization: Bearer` or `X-Plugin-Token`):
   `POST /copilot/remove` → the public copilot block (falls back to `local`).
 - `POST /v1/chat/completions` — routed to the active provider.
 
-Settings → Device Plugins → AI → **Configure** proxies these through
-the viewer (`plugin_client.py` is the only caller). The plugin's address is set on the
-same page (in the row's **Configure** panel: its **Plugin address** field, checked against
-`/health` and an authenticated `/config` before it is saved; the row itself is read-only)
-and stored as `visual_plugin_url` in
-`Run/config.json`; device plugins are registered in the Settings → Device Plugins
-**Manage device plugins** box (saved as the `plugins` map {name: url} in
+Settings → Plugins → AI → **Configure** proxies these through
+the viewer (`plugin_client.py` is the only caller). The plugin's address is added on the
+same page (the **Test Plugins** Add row: an address whose `/health` identifies the AI plugin
+is checked with an authenticated `/config` before it is saved; later edits go through the
+row's Address field) and stored as `visual_plugin_url` in
+`Run/config.json`; device plugins are added on the same Add row (saved as the `plugins` map {name: url} in
 `Run/config.json`; `MT_PLUGINS` entries are imported into that map once at viewer
 start and the variable is ignored after that; an `AI` (or legacy `monkeytester-ai`) entry there is
 imported once into `visual_plugin_url`, then ignored). The viewer stores only a copy of the
@@ -101,7 +100,7 @@ Readiness. Never blocks on hardware.
   "ok": true,
   "contract": "monkeytester-plugin",
   "contract_version": 1,
-  "plugin": {"name": "esp32", "version": "0.1.0"},
+  "plugin": {"name": "ESP32", "version": "0.1.0"},
   "host": {"os": "linux", "hostname": "server"},
   "devices": 1,
   "capabilities": ["events", "uploads"],
@@ -204,10 +203,11 @@ non-`/health` route.
    "variants": ["release-test", "release"],
    "boards": [{"mac": "7c:df:a1:a4:8f:44", "device": "tsserver-a48f44", "chip": "ESP32-C3",
                "port": "/dev/serial/by-id/…", "fake": false,
-               "config": {"wifi_ssid": "HoneyPot", "ip": "192.168.125.20", "netmask": "255.255.255.0",
-                          "gateway": "192.168.125.1", "dns": "192.168.125.9"},
+               "config": {"wifi_ssid": "MyWiFi", "ip": "192.168.1.30", "netmask": "255.255.255.0",
+                          "gateway": "192.168.1.1", "dns": "192.168.1.1"},
                "password_set": true, "error": null}]}
   ```
+  - The addresses and SSID above are examples only; your boards report their own values.
   - `settings`: the keys the panel shows, in order. `variants`: the firmware variants
     `flash` can build (the panel's variant picker; the first is the default).
   - `boards`: every board the plugin owns, each read live. `config` = the values the
@@ -479,7 +479,7 @@ MonkeyTester reads the plugins it may call from the `plugins` map {name: url} in
 (add / edit address / remove; an address is stored only when its `GET /health`
 speaks this contract, under the `plugin.name` that `/health` reports). A `MT_PLUGINS=name=url[,name=url…]` environment variable is
 imported into that map ONCE at viewer start and ignored after that; the AI
-plugin's address is set in Settings → Device Plugins instead. A test step calls an
+plugin's address, added on the same Add row, is stored as `visual_plugin_url` instead. A test step calls an
 action with:
 
 ```

@@ -210,7 +210,7 @@ with "plugin can't open PRs"). Same auth as every route but `/health` (pairing t
  "case": "onboarding",
  "new_case": false,
  "file": "login_recorded.txt",
- "content": "AI: CLICK Login button\nWAIT: 2.5\nAI: INPUT Email field \"a@b.c\"\n",
+ "content": "AI: CLICK Login button\nSYSTEM: WAIT 2.5\nAI: INPUT Email field \"a@b.c\"\n",
  "instruction": "MODE: everytime\n",
  "title": "Add recorded test onboarding/login_recorded.txt",
  "body": "Recorded on the MonkeyTester Devices page (device <name>, AI plugin <NAME>)."}

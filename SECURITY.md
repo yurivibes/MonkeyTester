@@ -18,11 +18,12 @@ this repo and gives the overview for the whole MonkeyTester family. It does **no
 
 | Service | Host | Port | Bind (default) | Auth |
 |---|---|---|---|---|
-| Viewer `app.py` (this repo) | Linux .70 | 8089 | `0.0.0.0` (`MT_VIEWER_BIND`) | Login always required (accounts, sessions); CI token for CI uploads; runner token for press events |
+| Viewer `app.py` (this repo) | Linux | 8089 | `0.0.0.0` (`MT_VIEWER_BIND`) | Login always required (accounts, sessions); CI token for CI uploads; runner token for press events |
 | ESP32 sensor plugin | Linux | 8091 | `127.0.0.1` (`PLUGIN_BIND`) | `PLUGIN_TOKEN` (`X-Plugin-Token`); mandatory on a non-loopback bind |
 | ESP32 hub plugin | Linux | 8093 | `127.0.0.1` (`PLUGIN_BIND`) | `PLUGIN_TOKEN`; mandatory on a non-loopback bind |
+| DIFF plugin (MonkeyTester-Plugin-Diff) | Linux | 8095 | `127.0.0.1` (`PLUGIN_BIND`) | `PLUGIN_TOKEN`; mandatory on a non-loopback bind |
 | ESP32 fake hub | Linux | LAN | LAN on purpose: the real sensor board connects to it over Wi-Fi | see that repo's SECURITY.md |
-| Mobile-Controller | Mac .71 | 8090 | LAN | `CONTROLLER_TOKEN` (`X-Controller-Token`); mandatory on a non-loopback bind |
+| Mobile-Controller | Mac | 8090 | LAN | `CONTROLLER_TOKEN` (`X-Controller-Token`); mandatory on a non-loopback bind |
 | Build-Local plugin | Mac | 8094 | LAN | `PLUGIN_TOKEN` (`X-Plugin-Token`); mandatory on a non-loopback bind |
 | MonkeyTester-Plugin-AI plugin | Mac | 8091 | `--lan` | `MTAI_TOKEN` (pairing token) |
 
@@ -145,7 +146,8 @@ Shared helpers live in `security_utils.py` and are unit-tested in `tests/test_se
 
 ### Request limits
 - A POST body without a `Content-Length` header (chunked) gets 411. A malformed length gets 400.
-- JSON bodies are capped at 1 MiB. `/api/run-test` uploads are capped at `MT_MAX_UPLOAD_MB`
+- JSON bodies are capped at 1 MiB. `/api/run-test` uploads and Devices-page app uploads
+  (`/api/apps`, streamed to disk) are capped at `MT_MAX_UPLOAD_MB`
   (default 600 MiB, the old hard-coded cap; real APK/IPA zips are about 35 MB). The body is read
   into memory, so this cap also bounds memory use. Over a cap → 413, before any of the body
   is read.
@@ -180,9 +182,10 @@ Shared helpers live in `security_utils.py` and are unit-tested in `tests/test_se
   open `file://`.
 
 ### Secret files
-- `Run/config.json` holds the AI pairing token and build-plugin tokens. It is written
-  atomically with mode 0600, and an existing looser file is tightened at start.
-  `build_config.json` already worked this way. Tokens are never logged; GETs return only
+- `Run/config.json` holds the AI pairing token (`visual_api_key`); the other service
+  tokens (Mobile Controller, device and build plugins) and the CI token are in
+  `service_tokens.json`. Both are written atomically with mode 0600, and an existing looser
+  `Run/config.json` is tightened at start. `build_config.json` (projects) works the same way. Tokens are never logged; GETs return only
   `{configured, last4}`.
 - Secrets are plaintext at rest, readable by the viewer's user.
 
