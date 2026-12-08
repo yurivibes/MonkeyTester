@@ -86,7 +86,8 @@ A new screen, a new device class or an intended change all fail first. Then:
 2. Unzip it into the app repo on a branch, check the images, commit and open a PR. The viewer
    never writes to a repo.
 
-**Record mode** (`--record-snapshots`, or **Record snapshot baselines** on the new test page)
+**Record mode** (the runner's `--record-snapshots`, or `record_snapshots=on` in a
+`/api/run-test` upload; neither Build & Test nor `submit.py` sets it)
 saves every `DIFF: SNAPSHOT` as a candidate without comparing (the runner sends it to the plugin
 as the `source: record` param). The run's CI status is `recording`, and
 the run list shows **Recording**. A record run never counts as passed. CI never turns it on.

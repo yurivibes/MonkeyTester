@@ -139,22 +139,27 @@ environment variables `CONTROLLER_TOKEN` / `IOS_CONTROLLER_TOKEN`, `PLUGIN_TOKEN
 `MT_PLUGIN_TOKEN_<NAME>` and `MT_CI_TOKEN` are imported once on the first start, then ignored.
 See `SECURITY.md` for the threat model and what is not covered (no TLS: use a VPN).
 
+**Settings → Configuration → Appearance** has a Theme dropdown: MonkeyTester Dark (default)
+and Light, Catppuccin (Latte, Frappé, Macchiato, Mocha), Dracula, Nord, Gruvbox (dark, light),
+Solarized (dark, light), Tokyo Night, One Dark and GitHub (dark, light). The choice is saved
+in `Run/config.json` and applies to every page.
+
 Request limits and hardening (path checks, 1 MiB JSON cap, upload cap → 413, security headers)
 are listed in `SECURITY.md` under "Code hardening".
 
 This needs a Mobile Controller and, if you use it, a MonkeyTester-Plugin-AI on API version 2.
-Open `/api/status` to check that the viewer can reach both. For the vision model,
-add the MonkeyTester-Plugin-AI service in **Settings → Device Plugins**, in the AI
-row's **Configure** panel (the **Plugin address** field and **Pairing token** block at its top):
-its address (e.g. `http://192.168.1.20:8091`) and pairing token. The viewer checks both
-first (`/health` must be the AI plugin and `/config` must accept the token) and
-saves nothing if that fails; the address goes into `Run/config.json` as `visual_plugin_url`
-and can be changed later in the same panel. The plugin's row stays read-only (it shows the
-current address, or "not configured"). A
+Open `/api/status` to check that the viewer can reach both. The Mobile Controller's address can
+also be set (and later changed) on **Settings → Plugins → Controller Plugin**; once saved there,
+`CONTROLLER_URL` is ignored. For the vision model, add the MonkeyTester-Plugin-AI service on
+**Settings → Plugins**, in the **Test Plugins** section's Add row: its address (e.g.
+`http://192.168.1.20:8091`) and pairing token. There is no name field: the plugin names
+itself through its `/health`, and the viewer recognises the AI plugin there and checks the
+token before it saves anything. The address goes into `Run/config.json` as
+`visual_plugin_url` and can be changed later in the row's Address field. A
 `monkeytester-ai=…` (or `AI=…`) entry in `MT_PLUGINS` (the old way) is imported into config.json once
 when the viewer starts and ignored after that, so remove it from `MT_PLUGINS`; the other
-device plugins now live in Settings too — register them in the **Manage device plugins**
-box (saved as the `plugins` map in `Run/config.json`, the variable imported into it once).
+device plugins are added on the same Add row (saved as the `plugins` map in
+`Run/config.json`, the variable imported into it once).
 
 **App-managed plugin (legacy):** when both `MT_MANAGED_AI_PLUGIN_URL` (e.g.
 `http://127.0.0.1:8091`) and `MT_MANAGED_AI_PLUGIN_TOKEN` (the pairing token) are set, the
@@ -199,6 +204,11 @@ To run the tests, see [Install → Verify](#verify).
 
 - **New test:** start it from Build & Test (`/build`): choose the platforms and cases, and the
   build's runs attach to it (setup: [Build & Test](#build--test)). The viewer lists devices from the controller, which installs the built app.
+- **Build & Test devices:** the form lists every controller device in an Android and an iOS
+  table (Run, Name, Model, Type, State). The selected cases' `DEVICE` lines preselect the
+  ticks, but the ticked devices decide: a case runs on every ticked device. The State column
+  colours the controller's check: **Available** (green), **Locked** (yellow), **Error** (red).
+  A locked device can still be ticked (the run tries to unlock it).
 - **Live view:** Android runs show a live MJPEG stream. iOS has no stream, so the
   run page polls a fresh screenshot.
 - **Devices page (`/stream`, "Devices" in the sidebar):** pick a device to watch and
@@ -226,6 +236,15 @@ To run the tests, see [Install → Verify](#verify).
   | POST | `/api/apps/<entry_id>/install` | `{"device": "<id>", "launch": true}` → `{ok, installed, app_id, app_name, launched, launch_error}`. 404 unknown entry (or already installed) or device not connected, 400 platform mismatch, controller errors as for `/api/device-action` (400/404/409/413 kept, else 502). A failed launch doesn't fail the install. The upload is deleted either way |
 
   `meta` is `{id (16 random hex), filename, platform, size, sha256, uploaded_at, uploaded_by}`.
+- **Record test (Devices page):** pick an AI plugin, **Start recording**, drive the device
+  with the remote control and **Add check** where the test should verify the screen. **Stop**
+  turns the actions into test steps in one batch (the AI plugin describes taps, text and
+  checks, written as `<AI name>: <command> …` lines with the commands its `/health`
+  advertises; swipes become `SWIPE:`, the
+  Home/Back/Recents/Swipe back buttons `MOBILE:` steps, and pauses over 2 s
+  `SYSTEM: WAIT <s>`). Edit the steps, then **Open PR** adds them as a test file to a Build &
+  Test project, through its build plugin (needs a plugin with the `write_tests` capability
+  and a forge token that can push and open pull requests).
 - **Press overlay:** every tap and swipe is POSTed to `/api/press-event`
   (fire-and-forget: a dead viewer never breaks a run). The run page draws a fading
   marker at the exact device-pixel position.
@@ -236,14 +255,14 @@ If the controller is unreachable or a device isn't connected, the run fails and 
 so. `SCRIPT` test steps run on the Linux host, so a script that calls `adb` fails.
 
 Other hardware (ESP32 boards, …) is driven through **device plugins**, separate HTTP
-services that follow [PLUGIN_API.md](PLUGIN_API.md). Register them in the **Manage device
-plugins** box on the Settings → Device Plugins page — a name and an address (e.g.
-`esp32-sensor=http://127.0.0.1:8091` and `esp32-server=http://127.0.0.1:8093`
-for MonkeyTester-Plugin-Esp32 and
-MonkeyTester-Plugin-Server);
-an address is saved (in the `plugins` map of `Run/config.json`) only once its `GET /health`
-answers with the plugin contract, and a `MT_PLUGINS=name=url[,name=url]` environment
-variable is imported into that map once at viewer start and ignored after that. Call
+services that follow [PLUGIN_API.md](PLUGIN_API.md). Add them on **Settings → Plugins**, in
+the **Test Plugins** section's Add row: only the address and an optional pairing token (e.g.
+`http://127.0.0.1:8091` for MonkeyTester-Plugin-Esp32 and `http://127.0.0.1:8093` for
+MonkeyTester-Plugin-Server). Each plugin names itself with the `plugin.name` its `GET /health`
+reports (`ESP32-SENSOR`, `ESP32-SERVER`, `DIFF`, …); an address is saved (in the `plugins`
+map of `Run/config.json`) only once that `/health` answers with the plugin contract, and a
+`MT_PLUGINS=name=url[,name=url]` environment variable is imported into that map once at
+viewer start (names uppercased) and ignored after that. Call
 them from a test with a step whose command is the plugin's name:
 `<PLUGIN-NAME>: <action> [key=value …] [device=<id>] [timeout=<s>]`, e.g.
 `ESP32-SERVER: expect`. Plugin names are UPPERCASE (`[A-Z0-9][A-Z0-9_-]{0,63}`; the viewer
@@ -256,10 +275,15 @@ The vision steps run under the AI plugin's name (default `AI`, renamable):
 taps it n times (1-10) in one request, for gestures like a triple tap. Any other action after the AI's name (e.g.
 `AI: set-model …`) is relayed to the AI plugin. The runner reads the AI's current name from
 its `/health` at run start (falling back to `AI`, and saying so in the log).
-The Settings page lists the active plugins with their live state, capabilities and
-connected devices, and lets you add, edit or remove them; the `plugins` map decides which
-device plugins are enabled. The AI plugin is the exception: its address is set
-only in that row's **Configure** panel (see above), not in the manage box.
+The Plugins page lists the active plugins in a table (Name, Status, Address, Details,
+Actions) with their live state, capabilities and connected devices, and lets you add, edit
+the address of, configure or remove them; the `plugins` map decides which device plugins
+are enabled (the AI plugin's address is kept separately as `visual_plugin_url`). A
+plugin whose `/health` reports `docs` gets a **Documentation** link that opens
+`/plugins/docs/<name>`. A renamable plugin (the AI plugin) can be renamed in its
+**Configure** panel; steps then use the new name. ESP32-SERVER's Configure panel also
+shows each board's running network settings and rebuilds and flashes a board with new
+ones (**Build & Flash**).
 A plugin step may carry an inline block, indented lines up to a line that is exactly
 `END`, which is sent to the action as its `script` param:
 
@@ -311,13 +335,13 @@ Setup:
 1. Install and start the plugin where your app gets built (its README; it runs on
    Linux or macOS, with or without Nix). On a Mac it needs Xcode (iOS), the Android
    SDK and a JDK; a Linux host offers Android only (Android SDK + JDK).
-2. In **Settings → Configuration → Build & Test**, add it in the **Build plugins** box: a
-   name (e.g. `build-local`), its address (e.g. `http://127.0.0.1:8094`) and, only if the
-   plugin was started with `PLUGIN_TOKEN`, that pairing token. The address is saved only when
-   the plugin's `/health` answers the build plugin contract. The row then shows the plugin's
-   live state, its code host, the user that token belongs to and the platforms its host can
-   build — Build & Test greys out a platform the plugin can't build.
-3. Click **Configure** on the row and fill the panel: the **code host** (Gitea or GitHub), its
+2. On **Settings → Plugins**, add it in the **Build Plugin** section's Add row: its address
+   (e.g. `http://127.0.0.1:8094`) and, only if the plugin was started with `PLUGIN_TOKEN`,
+   that pairing token. The plugin names itself (`build-local`) through its `/health`, and the
+   address is saved only when that `/health` answers the build plugin contract. The row then
+   shows the plugin's live state, its code host, the user that token belongs to and the
+   platforms its host can build — Build & Test greys out a platform the plugin can't build.
+3. Click **Configure** on the plugin's row and fill the panel: the **code host** (Gitea or GitHub), its
    **URL**, a **read-only token** and the **viewer URL** (prefilled with the address you are
    using). The plugin checks the token with the code host before it stores it. Read-only is
    enough, since the plugin only reads the repo and fetches it with git:
@@ -326,7 +350,7 @@ Setup:
    - **GitHub:** a fine-grained token with `Contents: read` + `Metadata: read` (or a classic
      token with `repo` scope for private repos), code host URL `https://github.com`
      (`https://<host>` for GitHub Enterprise Server).
-4. Add your repos under **Projects**: `owner/repo`, the plugin that builds it and the
+4. In **Settings → Configuration → Build & Test**, add your repos under **Projects**: `owner/repo`, the plugin that builds it and the
    project's branch (the default branch unless you pick another). A repo belongs to one
    project, on one build plugin. **Save Projects** asks the plugin whether its token can read
    the repo and whether the branch exists.
@@ -342,7 +366,9 @@ Setup:
    `GET /ci/submit.py` with the build's request id, so the run attaches to the build
    (see [Upload](#upload)).
 
-Settings are kept in `build_config.json` next to `app.py` (mode 0600, git-ignored). A viewer
+The projects are kept in `build_config.json` next to `app.py` (mode 0600, git-ignored); the
+build plugin registrations live in the `plugins` map of `Run/config.json`, next to the
+device plugins, and their pairing tokens in `service_tokens.json`. A viewer
 upgraded from the built-in Gitea client moves its `gitea_config.json` once: it becomes the
 `build-local` plugin at `MT_BUILD_LOCAL_URL` (default `http://127.0.0.1:8094`) plus one project
 per saved repo with its branch pick. The first time that plugin answers `/health` with `forge.configured`
@@ -487,10 +513,17 @@ Setup:
 | `BUILD_PLUGIN_API.md` | the build plugin contract |
 | `.monkeytester/build-android.sh` + `.monkeytester/build-ios.sh` (in the **app repo**) | the per-platform build scripts the plugin runs |
 | `ci/mt-submit/submit.py` | the upload script build plugins run (served at `GET /ci/submit.py`); `--no-wait` exits once the viewer accepted the upload |
-| `test.html` | run detail page: live view + press overlay |
+| `test.html` | run detail page: live view + press overlay, **Download** menu (snapshot baselines, the run's `.apk`/`.ipa`) |
+| `index.html` | dashboard: run list + charts |
+| `build.html` | Build & Test page |
+| `config.html` | Settings → Configuration (Build & Test projects, Test Variables, Account, CI token, Service tokens, Appearance theme) |
+| `plugins.html` | Settings → Plugins (Test Plugins, Build Plugin, Controller Plugin) |
+| `recorder.py` | Devices page → Record test: recordings and their conversion to steps |
+| `security_utils.py` | shared request-hardening helpers (see `SECURITY.md`) |
 | `stream.html` | Devices page: live view + remote control (tap, swipe, long-press, keys, text, screenshot) |
 | `mt-tests/scripts/run_on_device.py` | runner CLI |
 | `mt-tests/scripts/test_runner_core.py` | runner core |
+| `mt-tests/scripts/case_order.py` | case order: folders starting with a number first, by that number, then alphabetically |
 | `mt-tests/scripts/device_requirements.py` | `DEVICE` line parser and device matching (runner and viewer) |
 | `mt-tests/scripts/controller_client.py` | HTTP client for the Mobile Controller |
 | `mt-tests/scripts/vision_analyzer.py` | HTTP client for the vision model |
