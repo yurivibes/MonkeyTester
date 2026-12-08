@@ -2106,6 +2106,11 @@ def _run_mobile_step(step):
     return True
 
 
+# `AI: CLICK <description> TIMES <n>` (multi-tap gestures).
+CLICK_TIMES_RE = re.compile(r"(?:^|\s+)TIMES\s+(\d+)\s*$", re.IGNORECASE)
+CLICK_TIMES_MAX = 10
+
+
 def execute_step(step):
     """Execute a single test step."""
     cmd = step['command']
@@ -2198,6 +2203,18 @@ def execute_step(step):
 
     elif cmd == "CLICK":
         description = args.strip()
+        # `<desc> TIMES <n>`: one vision lookup, then n taps in one controller
+        # request, so a multi-tap gesture (e.g. a triple tap within 2 s) fits
+        # its window. Each separate CLICK costs a screenshot + vision call.
+        times = 1
+        times_match = CLICK_TIMES_RE.search(description)
+        if times_match:
+            times = int(times_match.group(1))
+            description = description[:times_match.start()].strip()
+            if not 1 <= times <= CLICK_TIMES_MAX or not description:
+                print(f"  [{_ts()}] -> ERROR: CLICK ... TIMES n needs a description and "
+                      f"n from 1 to {CLICK_TIMES_MAX}")
+                return False
         debug_print(f"CLICK: Looking for '{description}' on screen")
         current_screenshot = OUTPUTS_DIR / "current.png"
         if not controller.screenshot(current_screenshot):
@@ -2216,9 +2233,14 @@ def execute_step(step):
         if result.get('found') and result.get('coordinates'):
             coords = result['coordinates']
             debug_print(f"Tapping at coordinates: {coords}")
-            controller.click(coords[0], coords[1])
+            if times == 1:
+                controller.click(coords[0], coords[1])
+            elif not controller.click(coords[0], coords[1], count=times):
+                print(f"  [{_ts()}] -> ERROR: {times} taps at {coords} failed")
+                return False
             time.sleep(1)
-            print(f"  [{_ts()}] -> CLICKED: {description} at {coords}")
+            suffix = f" ({times} taps)" if times > 1 else ""
+            print(f"  [{_ts()}] -> CLICKED: {description} at {coords}{suffix}")
             return True
         else:
             print(f"  [{_ts()}] -> FAILED to find: {description}")
