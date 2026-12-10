@@ -568,12 +568,16 @@ class BuildPageTests(ServerCase):
         with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/build.html", timeout=10) as resp:
             page = resp.read().decode()
         for needle in ('id="devices-android"', 'id="devices-ios"', "DEVICE lines not met",
-                       "<th>Name</th><th>Model</th><th>Type</th><th>State</th>", "watchDevices(",
-                       "devices: tickedDevices()", "function tickedPlatforms()"):
+                       "<th>UUID</th><th>Friendly name</th><th>Model</th><th>Type</th><th>Available</th>", "watchDevices(",
+                       "devices: tickedDevices()", "function tickedPlatforms()",
+                       "platforms: selectedPlatforms()"):
             self.assertIn(needle, page)
+        # No Platforms picker: the ticked devices decide what is built.
+        for needle in ('name="platform"', 'id="platforms"', "Pick at least one platform"):
+            self.assertNotIn(needle, page)
         # Unmet DEVICE lines warn but never block the start (user ticks override).
         self.assertNotIn("Fix the missing DEVICE requirements", page)
-        # The controller's state check: coloured State box, Locked warns, Error blocks.
+        # The controller's state check: coloured Available box, Locked warns, Error blocks.
         for needle in ('id="device-locked"', "Locked devices", "function stateCell(d)",
                        "function updateLockedNotice()", "tickedWithCheck('error')",
                        ".device-state.dev-ok { background: var(--pass); }",
@@ -613,7 +617,7 @@ def build_page_functions(*names):
 
 @unittest.skipUnless(shutil.which("node"), "node not installed")
 class BuildPageDeviceCheckTests(unittest.TestCase):
-    """build.html's State cell and Build & Test blocker, run under node."""
+    """build.html's Available cell and Build & Test blocker, run under node."""
 
     def run_js(self, devices, ticked, body):
         js = ("function escapeHtml(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;')"
@@ -624,9 +628,9 @@ class BuildPageDeviceCheckTests(unittest.TestCase):
               "function tickedDevices() { return " + json.dumps(ticked) + "; }\n"
               "function requirementsKnown() { return true; }\n"
               "function unbuildableTicked() { return []; }\n"
-              "function checked() { return ['android', 'ios']; }\n"
+              "let buildablePlatforms = ['android', 'ios'];\n"
               + build_page_functions("deviceCheck", "stateCell", "deviceLabel", "tickedWithCheck",
-                                     "startBlocker")
+                                     "tickedPlatforms", "selectedPlatforms", "startBlocker")
               + "\nconsole.log(JSON.stringify(" + body + "));\n")
         res = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=30)
         self.assertEqual(res.returncode, 0, res.stderr)
@@ -650,13 +654,22 @@ class BuildPageDeviceCheckTests(unittest.TestCase):
         self.assertEqual(cells, [
             '<td class="dt-state"><span class="device-state dev-ok">Available</span></td>',
             '<td class="dt-state"><span class="device-state dev-ok">Available</span></td>',
-            '<td class="dt-state" title="passcode lock"><span class="device-state dev-locked" '
-            'title="passcode lock">Locked</span></td>',
-            '<td class="dt-state" title="adb: device &lt;offline&gt;"><span class="device-state dev-error" '
-            'title="adb: device &lt;offline&gt;">Error</span></td>',
+            '<td class="dt-state"><span class="device-state dev-locked">Not available</span>'
+            '<div class="dt-reason">locked: passcode lock</div></td>',
+            '<td class="dt-state"><span class="device-state dev-error">Not available</span>'
+            '<div class="dt-reason">error: adb: device &lt;offline&gt;</div></td>',
             '<td class="dt-state">Available</td>', '<td class="dt-state">Booted</td>',
             '<td class="dt-state">Shut down</td>', '<td class="dt-state">Booting</td>',
             '<td class="dt-state">Shut down</td>'])
+
+    def test_platforms_follow_the_ticked_devices(self):
+        devices = [self.dev("ok", "available", ("ok", ""), "moto"),
+                   dict(self.dev("ip", "available", ("ok", ""), "iPhone"), platform="ios")]
+        self.assertEqual(self.run_js(devices, ["ok"], "selectedPlatforms()"), ["android"])
+        self.assertEqual(self.run_js(devices, ["ok", "ip"], "selectedPlatforms()"), ["android", "ios"])
+        # Nothing ticked: lines known -> nothing to build (Tick at least one device).
+        self.assertEqual(self.run_js(devices, [], "[selectedPlatforms(), startBlocker()]"),
+                         [[], "Tick at least one device"])
 
     def test_a_ticked_error_device_blocks_and_a_locked_one_does_not(self):
         devices = [self.dev("ok", "available", ("ok", ""), "moto"),

@@ -125,17 +125,19 @@
 #pluginManageStatus.saved, #buildManageStatus.saved, #controllerManageStatus.saved { color: var(--pass); }
 #pluginManageStatus.error, #buildManageStatus.error, #controllerManageStatus.error { color: var(--fail); }
 
-/* Controller devices: friendly names (moved here from the retired device-config.html page) */
-.config-device-list { display: flex; flex-direction: column; gap: 12px; margin-top: 16px; }
-.config-device { background: var(--surface); border: 1px solid var(--border); padding: 16px; }
-.config-device-header { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; flex-wrap: wrap; }
-.config-device-path { font-family: monospace; font-size: 0.8rem; color: var(--text-muted); background: var(--card); padding: 4px 8px; }
-.config-device-name { font-weight: 600; font-size: 0.95rem; }
-.config-device-form { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
-.config-device-form input { background: var(--card); border: 1px solid var(--border); color: var(--text); padding: 8px 12px; font-size: 0.9rem; }
-.config-device-form input:focus { outline: none; border-color: var(--accent); }
-.config-device-form input.name-input { flex: 1; min-width: 180px; }
-.config-device-form button { white-space: nowrap; }
+/* Controller devices: Android table, then iOS table (UUID | Friendly name | Available) */
+.config-device-list { margin-top: 12px; }
+.device-table-title { font-size: 0.85rem; font-weight: 700; margin: 14px 0 6px; }
+.device-table-title:first-child { margin-top: 0; }
+.plugin-table.device-table th:nth-child(n) { width: auto; }
+.plugin-table.device-table th:nth-child(1) { width: 40%; }
+.plugin-table.device-table th:nth-child(3) { width: 22%; }
+.device-table td { vertical-align: middle; }
+.device-table td.dt-id code { font-family: monospace; font-size: 0.8rem; word-break: break-all; }
+.device-table td.dt-name input { width: 100%; box-sizing: border-box; background: var(--card); border: 1px solid var(--border); color: var(--text); padding: 4px 8px; font-size: 0.85rem; }
+.device-table td.dt-name input:focus { outline: none; border-color: var(--accent); }
+.device-table td.dt-available { white-space: nowrap; }
+.device-table .dt-reason { font-size: 0.75rem; color: var(--text-muted); white-space: normal; }
 .config-save-status { font-size: 0.75rem; margin-top: 6px; min-height: 16px; }
 .config-save-status.saved { color: var(--pass); }
 .config-save-status.error { color: var(--fail); }
@@ -1983,6 +1985,24 @@ function updateSaveAllBtn() {
     if (btn) btn.disabled = !saveAllDirty();
 }
 
+// Devices the controller has connected now: phones/tablets it serves
+// ("available") and running simulators/emulators ("booted"). Shut-down or
+// booting simulators/AVDs are not listed.
+function connectedDevices(devices) {
+    return (Array.isArray(devices) ? devices : []).filter(d => d.state === 'available' || d.state === 'booted');
+}
+
+// Available column from the controller's per-device `check`
+// ({status: ok|locked|error, reason}); no check yet = still being probed.
+function deviceAvailability(device) {
+    const check = device.check;
+    if (!check) return '<span class="status-muted">Checking\u2026</span>';
+    if (check.status === 'ok') return '<span class="status-ok">Available</span>';
+    const why = check.status === 'locked' ? 'locked' : 'error';
+    const reason = check.reason ? ': ' + escapeHtml(String(check.reason)) : '';
+    return '<span class="status-bad">Not available</span><div class="dt-reason">' + why + reason + '</div>';
+}
+
 // fresh: drop typed-but-unsaved names (panel just opened, or just saved).
 async function renderDevices(fresh) {
     const [devices, names] = await Promise.all([
@@ -1997,31 +2017,32 @@ async function renderDevices(fresh) {
         });
     }
     savedNames = names;
-    lastDeviceCount = Array.isArray(devices) ? devices.length : null;
+    lastDeviceCount = Array.isArray(devices) ? connectedDevices(devices).length : null;
     renderControllerTable();  // the controller row's Details show the count
 
     const listEl = document.getElementById('device-list');
     if (!controllerPanelOpen || !listEl) return;
-    if (!devices.length) {
-        listEl.innerHTML = '<div class="loading">No devices found. Check that the controller plugin is running and the devices are connected to it.</div>';
-        updateSaveAllBtn();
-        return;
-    }
-
+    const connected = connectedDevices(devices);
     let html = '';
-    for (const device of devices) {
-        const id = escapeHtml(device.id);
-        const value = Object.prototype.hasOwnProperty.call(typed, device.id) ? typed[device.id] : (names[device.id] || '');
-        html += '<div class="config-device" data-id="' + id + '">';
-        html += '<div class="config-device-header">';
-        html += '<span class="config-device-path">' + id + '</span>';
-        html += '<span class="config-device-name">' + escapeHtml(device.friendly_name) + '</span>';
-        html += '<span style="font-size:0.75rem;color:var(--text-muted);">' + escapeHtml(device.platform) + '</span>';
-        html += '</div>';
-        html += '<div class="config-device-form">';
-        html += '<div style="flex:1;min-width:180px;"><div class="config-label">Friendly Name</div><input type="text" class="name-input" placeholder="Device name..." aria-label="Friendly name for ' + id + '" value="' + escapeHtml(value) + '" /></div>';
-        html += '</div>';
-        html += '</div>';
+    for (const [platform, title] of [['android', 'Android'], ['ios', 'iOS']]) {
+        const rows = connected.filter(d => d.platform === platform);
+        html += '<h5 class="device-table-title">' + title + '</h5>';
+        html += '<table class="plugin-table device-table" data-platform="' + platform + '">'
+            + '<thead><tr><th>UUID</th><th>Friendly name</th><th>Available</th></tr></thead><tbody>';
+        if (!rows.length) {
+            html += '<tr><td colspan="3" class="pt-empty">No ' + title + ' devices connected.</td></tr>';
+        }
+        for (const device of rows) {
+            const id = escapeHtml(device.id);
+            const value = Object.prototype.hasOwnProperty.call(typed, device.id) ? typed[device.id] : (names[device.id] || '');
+            const recorded = device.name || device.model || device.id;
+            html += '<tr class="config-device" data-id="' + id + '">'
+                + '<td class="dt-id"><code>' + id + '</code></td>'
+                + '<td class="dt-name"><input type="text" class="name-input" placeholder="' + escapeHtml(recorded)
+                + '" aria-label="Friendly name for ' + id + '" value="' + escapeHtml(value) + '" /></td>'
+                + '<td class="dt-available">' + deviceAvailability(device) + '</td></tr>';
+        }
+        html += '</tbody></table>';
     }
     // Keep focus/caret in the input being typed into across the redraw.
     const active = document.activeElement;
