@@ -61,14 +61,20 @@
 .device-table th { background: var(--card); color: var(--text-muted); font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; white-space: nowrap; }
 /* Same column widths in both tables, so they line up. */
 .device-table { table-layout: fixed; }
-.device-table th:nth-child(2) { width: 34%; }
-.device-table th:nth-child(3) { width: 30%; }
-.device-table th:nth-child(4), .device-table th:nth-child(5) { width: 14%; }
+.device-table th:nth-child(1) { width: 6%; }
+.device-table th:nth-child(2) { width: 26%; }
+.device-table th:nth-child(3), .device-table th:nth-child(4) { width: 20%; }
+.device-table th:nth-child(5) { width: 10%; }
+.device-table th:nth-child(6) { width: 18%; }
 /* One line per device: long names/UDIDs end in an ellipsis, the full text is the cell's title. */
 .device-table td { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .device-table th.dt-pick, .device-table td.dt-pick { text-align: center; }
 .device-table td.dt-pick input { accent-color: var(--accent); }
 .device-table td.dt-name { font-weight: 600; }
+.device-table td.dt-id code { font-family: monospace; font-size: 0.8rem; }
+/* Available: the box on one line, a Not available reason wraps under it. */
+.device-table td.dt-state { white-space: normal; }
+.device-table .dt-reason { font-size: 0.75rem; color: var(--text-muted); overflow-wrap: anywhere; }
 .device-table td.dt-empty { color: var(--text-muted); font-size: 0.8rem; }
 .check-option.read-only { cursor: default; }
 .device-problems { border-color: var(--warn); }
@@ -131,13 +137,13 @@
             <div class="field-hint">The run uses the ticked devices, and every selected case runs on each of them. Ticks start from the selected cases' DEVICE lines; untick a device to leave it out, or tick one the lines don't name to run the cases there too.</div>
             <div class="device-table-title">Android</div>
             <div class="device-table-wrap"><table class="device-table" id="devices-android">
-                <thead><tr><th class="dt-pick">Run</th><th>Name</th><th>Model</th><th>Type</th><th>State</th></tr></thead>
-                <tbody><tr><td colspan="5" class="dt-empty">Loading…</td></tr></tbody>
+                <thead><tr><th class="dt-pick">Run</th><th>UUID</th><th>Friendly name</th><th>Model</th><th>Type</th><th>Available</th></tr></thead>
+                <tbody><tr><td colspan="6" class="dt-empty">Loading…</td></tr></tbody>
             </table></div>
             <div class="device-table-title">iOS</div>
             <div class="device-table-wrap"><table class="device-table" id="devices-ios">
-                <thead><tr><th class="dt-pick">Run</th><th>Name</th><th>Model</th><th>Type</th><th>State</th></tr></thead>
-                <tbody><tr><td colspan="5" class="dt-empty">Loading…</td></tr></tbody>
+                <thead><tr><th class="dt-pick">Run</th><th>UUID</th><th>Friendly name</th><th>Model</th><th>Type</th><th>Available</th></tr></thead>
+                <tbody><tr><td colspan="6" class="dt-empty">Loading…</td></tr></tbody>
             </table></div>
         </div>
         <div id="device-problems" class="notice device-problems" role="status" hidden><strong>DEVICE lines not met</strong> — the run still uses the ticked devices.<ul id="device-problems-list"></ul></div>
@@ -346,17 +352,19 @@ function deviceRow(d) {
     const id = escapeHtml(d.id).replace(/"/g, '&quot;');
     return '<tr><td class="dt-pick"><input type="checkbox" name="device" value="' + id + '"' +
         (ticks[d.id] ? ' checked' : '') + ' aria-label="Run on ' + escapeHtml(d.friendly_name || d.id).replace(/"/g, '&quot;') + '"></td>' +
-        '<td class="dt-name" title="' + attr(d.friendly_name && d.friendly_name !== d.id ? d.friendly_name + ' (' + d.id + ')' : d.id) + '">' +
-            escapeHtml(d.friendly_name || d.id) + '</td>' +
+        '<td class="dt-id" title="' + id + '"><code>' + escapeHtml(d.id) + '</code></td>' +
+        '<td class="dt-name" title="' + attr(d.friendly_name || d.id) + '">' + escapeHtml(d.friendly_name || d.id) + '</td>' +
         '<td title="' + attr(d.model || '') + '">' + escapeHtml(d.model || '—') + '</td>' +
         '<td>' + (deviceKind(d) === 'virtual' ? 'Virtual' : 'Physical') + '</td>' +
         stateCell(d) + '</tr>';
 }
-// The controller's `check` of an available/booted device (status ok,
-// locked or error, plus a reason): ok shows Available (green), locked Locked
-// (yellow), error Error (red). No `check` (older controller, first probe
-// pending) or another state: the plain state name, no colour.
-const CHECK_NAMES = { ok: 'Available', locked: 'Locked', error: 'Error' };
+// Available column, worded like Settings -> Plugins -> Controller Plugin.
+// The controller's `check` of an available/booted device (status ok, locked
+// or error, plus a reason): ok shows Available (green box), locked and error
+// show Not available (yellow / red box) with `locked: <reason>` /
+// `error: <reason>` under it. No `check` (older controller, first probe
+// pending) or another state (shut down, booting): the plain state name.
+const CHECK_NAMES = { ok: 'Available', locked: 'Not available', error: 'Not available' };
 function deviceCheck(d) {
     const c = (d.state === 'available' || d.state === 'booted') && d.check;
     return c && CHECK_NAMES[c.status] ? { status: c.status, reason: c.reason || '' } : null;
@@ -364,9 +372,10 @@ function deviceCheck(d) {
 function stateCell(d) {
     const c = deviceCheck(d);
     if (!c) return '<td class="dt-state">' + escapeHtml(STATE_NAMES[d.state] || d.state || '—') + '</td>';
-    const title = c.status === 'ok' ? '' : ' title="' + attr(c.reason || CHECK_NAMES[c.status]) + '"';
-    return '<td class="dt-state"' + title + '><span class="device-state dev-' + c.status + '"' + title + '>' +
-        CHECK_NAMES[c.status] + '</span></td>';
+    const box = '<span class="device-state dev-' + c.status + '">' + CHECK_NAMES[c.status] + '</span>';
+    if (c.status === 'ok') return '<td class="dt-state">' + box + '</td>';
+    return '<td class="dt-state">' + box + '<div class="dt-reason">' + c.status +
+        (c.reason ? ': ' + escapeHtml(c.reason) : '') + '</div></td>';
 }
 function deviceLabel(d) { return d.friendly_name || d.id; }
 // Ticked devices whose check is `status` (locked/error).
@@ -395,7 +404,7 @@ function refreshDevices(retick) {
         const rows = deviceList.filter(d => d.platform === p);
         const empty = deviceError ? escapeHtml(deviceError) : 'No ' + PLATFORM_NAMES[p] + ' device on the Mobile Controller.';
         document.querySelector('#devices-' + p + ' tbody').innerHTML = rows.length
-            ? rows.map(deviceRow).join('') : '<tr><td colspan="5" class="dt-empty">' + empty + '</td></tr>';
+            ? rows.map(deviceRow).join('') : '<tr><td colspan="6" class="dt-empty">' + empty + '</td></tr>';
     }
     syncPlatforms();
     const problems = deviceProblems();
