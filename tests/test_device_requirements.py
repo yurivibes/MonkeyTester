@@ -569,8 +569,12 @@ class BuildPageTests(ServerCase):
             page = resp.read().decode()
         for needle in ('id="devices-android"', 'id="devices-ios"', "DEVICE lines not met",
                        "<th>UUID</th><th>Friendly name</th><th>Model</th><th>Type</th><th>Available</th>", "watchDevices(",
-                       "devices: tickedDevices()", "function tickedPlatforms()"):
+                       "devices: tickedDevices()", "function tickedPlatforms()",
+                       "platforms: selectedPlatforms()"):
             self.assertIn(needle, page)
+        # No Platforms picker: the ticked devices decide what is built.
+        for needle in ('name="platform"', 'id="platforms"', "Pick at least one platform"):
+            self.assertNotIn(needle, page)
         # Unmet DEVICE lines warn but never block the start (user ticks override).
         self.assertNotIn("Fix the missing DEVICE requirements", page)
         # The controller's state check: coloured Available box, Locked warns, Error blocks.
@@ -624,9 +628,9 @@ class BuildPageDeviceCheckTests(unittest.TestCase):
               "function tickedDevices() { return " + json.dumps(ticked) + "; }\n"
               "function requirementsKnown() { return true; }\n"
               "function unbuildableTicked() { return []; }\n"
-              "function checked() { return ['android', 'ios']; }\n"
+              "let buildablePlatforms = ['android', 'ios'];\n"
               + build_page_functions("deviceCheck", "stateCell", "deviceLabel", "tickedWithCheck",
-                                     "startBlocker")
+                                     "tickedPlatforms", "selectedPlatforms", "startBlocker")
               + "\nconsole.log(JSON.stringify(" + body + "));\n")
         res = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=30)
         self.assertEqual(res.returncode, 0, res.stderr)
@@ -657,6 +661,15 @@ class BuildPageDeviceCheckTests(unittest.TestCase):
             '<td class="dt-state">Available</td>', '<td class="dt-state">Booted</td>',
             '<td class="dt-state">Shut down</td>', '<td class="dt-state">Booting</td>',
             '<td class="dt-state">Shut down</td>'])
+
+    def test_platforms_follow_the_ticked_devices(self):
+        devices = [self.dev("ok", "available", ("ok", ""), "moto"),
+                   dict(self.dev("ip", "available", ("ok", ""), "iPhone"), platform="ios")]
+        self.assertEqual(self.run_js(devices, ["ok"], "selectedPlatforms()"), ["android"])
+        self.assertEqual(self.run_js(devices, ["ok", "ip"], "selectedPlatforms()"), ["android", "ios"])
+        # Nothing ticked: lines known -> nothing to build (Tick at least one device).
+        self.assertEqual(self.run_js(devices, [], "[selectedPlatforms(), startBlocker()]"),
+                         [[], "Tick at least one device"])
 
     def test_a_ticked_error_device_blocks_and_a_locked_one_does_not(self):
         devices = [self.dev("ok", "available", ("ok", ""), "moto"),

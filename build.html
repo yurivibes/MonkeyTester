@@ -76,7 +76,6 @@
 .device-table td.dt-state { white-space: normal; }
 .device-table .dt-reason { font-size: 0.75rem; color: var(--text-muted); overflow-wrap: anywhere; }
 .device-table td.dt-empty { color: var(--text-muted); font-size: 0.8rem; }
-.check-option.read-only { cursor: default; }
 .device-problems { border-color: var(--warn); }
 .device-problems strong { color: var(--warn); }
 .device-problems ul { margin: 6px 0 0 18px; padding: 0; }
@@ -118,15 +117,6 @@
             <select id="branch-input" required disabled><option value="">Loading branches…</option></select>
         </div>
         <div class="field-group">
-            <span class="field-label">Platforms</span>
-            <div class="check-grid" id="platforms">
-                <label class="check-option"><input type="checkbox" name="platform" value="android" checked> Android</label>
-                <label class="check-option"><input type="checkbox" name="platform" value="ios" checked> iOS</label>
-            </div>
-            <div class="field-hint" id="platform-hint" hidden></div>
-            <div class="field-hint" id="platform-derived" hidden>Set by the ticked devices: an app is built for each platform you ticked a device of.</div>
-        </div>
-        <div class="field-group">
             <span class="field-label">Test cases</span>
             <div class="cases-tools"><button type="button" onclick="setAllCases(true)">Select all</button><button type="button" onclick="setAllCases(false)">Select none</button></div>
             <div class="check-grid" id="cases"><span class="field-hint">Pick a branch first.</span></div>
@@ -134,7 +124,8 @@
         </div>
         <div class="field-group devices-field">
             <span class="field-label">Devices</span>
-            <div class="field-hint">The run uses the ticked devices, and every selected case runs on each of them. Ticks start from the selected cases' DEVICE lines; untick a device to leave it out, or tick one the lines don't name to run the cases there too.</div>
+            <div class="field-hint">The run uses the ticked devices, and every selected case runs on each of them. Ticks start from the selected cases' DEVICE lines; untick a device to leave it out, or tick one the lines don't name to run the cases there too. An app is built for each platform you tick a device of.</div>
+            <div class="field-hint" id="platform-hint" hidden></div>
             <div class="device-table-title">Android</div>
             <div class="device-table-wrap"><table class="device-table" id="devices-android">
                 <thead><tr><th class="dt-pick">Run</th><th>UUID</th><th>Friendly name</th><th>Model</th><th>Type</th><th>Available</th></tr></thead>
@@ -262,8 +253,7 @@ function setPlatforms(data) {
     const paths = (data && data.recipe_paths) || {};
     const hints = [], missing = [];
     buildablePlatforms = [];
-    for (const cb of document.querySelectorAll('input[name=platform]')) {
-        const p = cb.value;
+    for (const p of ['android', 'ios']) {
         const name = PLATFORM_NAMES[p] || p;
         let reason = '';
         if (!hostPlatforms.includes(p)) {
@@ -278,10 +268,7 @@ function setPlatforms(data) {
                 encodeURIComponent(data.plugin || '') + '&platform=' + encodeURIComponent(p) + '">example ' + name +
                 ' build script</a> at that path (adjust it for your app), then pick the branch again.</div>');
         }
-        const wasDisabled = cb.disabled;
-        cb.disabled = !!reason;
-        if (reason) cb.checked = false;
-        else { if (wasDisabled) cb.checked = true; buildablePlatforms.push(p); }
+        if (!reason) buildablePlatforms.push(p);
     }
     const hint = document.getElementById('platform-hint');
     hint.innerHTML = hints.join(' ');
@@ -289,7 +276,6 @@ function setPlatforms(data) {
     const box = document.getElementById('recipes-missing');
     box.innerHTML = missing.join('');
     box.hidden = !missing.length;
-    syncPlatforms();
     updateStartButton();
 }
 
@@ -406,7 +392,6 @@ function refreshDevices(retick) {
         document.querySelector('#devices-' + p + ' tbody').innerHTML = rows.length
             ? rows.map(deviceRow).join('') : '<tr><td colspan="6" class="dt-empty">' + empty + '</td></tr>';
     }
-    syncPlatforms();
     const problems = deviceProblems();
     document.getElementById('device-problems-list').innerHTML = problems.map(p => '<li>' + escapeHtml(p) + '</li>').join('');
     document.getElementById('device-problems').hidden = !problems.length;
@@ -424,27 +409,13 @@ function tickedPlatforms() {
     const ids = new Set(tickedDevices());
     return new Set(deviceList.filter(d => ids.has(d.id)).map(d => d.platform));
 }
-// The ticked devices decide which apps get built (read-only checkboxes).
-// With nothing ticked and the DEVICE lines unknown, the platforms stay
-// editable and the runner picks the devices from the lines.
-function platformsDerived() {
-    return requirementsKnown() || tickedDevices().length > 0;
-}
-function syncPlatforms() {
-    const derived = platformsDerived();
-    const wanted = tickedPlatforms();
-    for (const cb of document.querySelectorAll('input[name=platform]')) {
-        cb.closest('label').classList.toggle('read-only', derived);
-        if (derived) {
-            cb.checked = wanted.has(cb.value) && buildablePlatforms.includes(cb.value);
-            cb.disabled = true;
-        } else if (buildablePlatforms.includes(cb.value) && cb.dataset.derived) {
-            cb.disabled = false;
-            cb.checked = true;
-        }
-        if (derived) cb.dataset.derived = '1'; else delete cb.dataset.derived;
-    }
-    document.getElementById('platform-derived').hidden = !derived;
+// The platforms to build (there is no Platforms picker: the Devices tables
+// decide). Each buildable platform of a ticked device; with nothing ticked
+// and the DEVICE lines unknown, every platform this project can build (the
+// runner then picks the devices from the lines).
+function selectedPlatforms() {
+    if (tickedDevices().length) return [...tickedPlatforms()].filter(p => buildablePlatforms.includes(p));
+    return requirementsKnown() ? [] : buildablePlatforms.slice();
 }
 // Ticked devices of a platform this project can't build here.
 function unbuildableTicked() {
@@ -461,7 +432,7 @@ function startBlocker() {
         (deviceCheck(d).reason ? ' (' + deviceCheck(d).reason + ')' : '')).join('; ') + '; untick ' + (broken.length > 1 ? 'them' : 'it');
     const bad = unbuildableTicked();
     if (bad.length) return 'This project can\'t build ' + bad.map(p => PLATFORM_NAMES[p] || p).join(', ') + ' here; untick those devices';
-    if (!checked('platform').length) return 'Pick at least one platform';
+    if (!selectedPlatforms().length) return 'No platform to build';
     return '';
 }
 function updateStartButton() {
@@ -472,12 +443,10 @@ function updateStartButton() {
 }
 
 document.getElementById('cases').addEventListener('change', () => refreshDevices(true));
-document.getElementById('platforms').addEventListener('change', updateStartButton);
 for (const p of ['android', 'ios']) {
     document.getElementById('devices-' + p).addEventListener('change', (e) => {
         if (e.target.name !== 'device') return;
         ticks[e.target.value] = e.target.checked;
-        syncPlatforms();
         updateLockedNotice();
         updateStartButton();
     });
@@ -496,7 +465,7 @@ document.getElementById('build-form').addEventListener('submit', async (e) => {
     const body = {
         repo: document.getElementById('repo-input').value,
         branch: document.getElementById('branch-input').value,
-        platforms: checked('platform'),
+        platforms: selectedPlatforms(),
         cases: checked('case'),
         devices: tickedDevices(),
     };
