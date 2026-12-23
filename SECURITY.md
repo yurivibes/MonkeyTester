@@ -68,6 +68,13 @@ variables in the viewer (`MT_MANAGED_AI_PLUGIN_*`) are inert unless both are set
   **once**; afterwards only `{configured, last4, saved_at}` is returned. CI sends it as
   `Authorization: Bearer <token>` (`ci/mt-submit/submit.py` reads `MT_CI_TOKEN`). It opens only
   `POST /api/run-test` and `GET /api/runs/<run>/result` — no pages, no settings.
+- **API token** (Settings → Configuration → API token, admins): for integrations such as n8n.
+  Shown **once** like the CI token; sent as `Authorization: Bearer <token>`. It opens only
+  `POST /api/v1/test-runs` (start a Build & Test run by project + branch; the viewer checks the
+  project, branch, cases, build scripts and devices first) and `GET /api/v1/test-runs/<id>` — no
+  pages, no settings, no uploads. The CI token doesn't open those routes, and the API token
+  doesn't open the CI ones. The body names only a configured project and a branch, so the token
+  can make the build plugin build code that is already on the code host, nothing else.
 - **Build plugin uploads:** an upload naming a build the viewer started, while that build is
   still waiting for its apps (no run attached), is accepted once without a token. The build id
   (`build_` + 48 random bits) is known only to the viewer and the plugin it sent it to. Other

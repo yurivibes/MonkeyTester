@@ -150,6 +150,21 @@
         </div>
     </div>
 
+    <div class="settings-section" id="apiTokenSection" hidden>
+        <h3>API token</h3>
+        <div class="settings-field"><div class="hint">Integrations such as n8n send this token (<code>Authorization: Bearer &lt;token&gt;</code>) to start a Build &amp; Test run by project and branch (<code>POST /api/v1/test-runs</code>) and to read its state (<code>GET /api/v1/test-runs/&lt;id&gt;</code>). It opens nothing else. A new token is shown <strong>once</strong>. Admins only.</div></div>
+        <div class="settings-field"><div id="apiTokenState" class="hint">…</div></div>
+        <div class="settings-field" id="apiTokenNew" hidden>
+            <label for="api_token_value">New API token (copy it now; it is not shown again)</label>
+            <input type="text" id="api_token_value" readonly />
+        </div>
+        <div class="settings-actions">
+            <button class="btn-secondary" id="apiTokenGenerateBtn" onclick="generateApiToken()">Generate new API token</button>
+            <button class="btn-secondary" id="apiTokenRemoveBtn" onclick="removeApiToken()">Remove</button>
+            <span class="settings-status" id="apiTokenStatus"></span>
+        </div>
+    </div>
+
     <div class="settings-section" id="serviceTokensSection" hidden>
         <h3>Service tokens</h3>
         <div class="settings-field"><div class="hint">Tokens the viewer sends to the services it uses: the Mobile-Controller (<code>X-Controller-Token</code>) and each plugin (<code>X-Plugin-Token</code>). A token is checked against the service before it is saved. Stored in <code>service_tokens.json</code> (mode 0600, plaintext at rest) and never shown again &mdash; only its last 4 characters. Runs started afterwards use the new value. Admins only.</div></div>
@@ -578,6 +593,38 @@ async function removeCiToken() {
     }
 }
 
+// ── API token (admin) ──
+async function loadApiToken() {
+    const info = await fetchJSON("/api/config/api-token");
+    document.getElementById("apiTokenState").innerHTML = tokenState(info);
+    document.getElementById("apiTokenRemoveBtn").disabled = !info.configured;
+}
+async function generateApiToken() {
+    if (!confirm("Generate a new API token? The current one stops working at once.")) return;
+    try {
+        const data = await postJSON("/api/config/api-token", { generate: true });
+        document.getElementById("apiTokenNew").hidden = false;
+        const field = document.getElementById("api_token_value");
+        field.value = data.token;
+        field.select();
+        setStatus("apiTokenStatus", "New token made — copy it now", "saved", true);
+        loadApiToken();
+    } catch (e) {
+        setStatus("apiTokenStatus", e.message, "error");
+    }
+}
+async function removeApiToken() {
+    if (!confirm("Remove the API token? Integrations are refused until a new one is generated.")) return;
+    try {
+        await postJSON("/api/config/api-token", { remove: true });
+        document.getElementById("apiTokenNew").hidden = true;
+        document.getElementById("api_token_value").value = "";
+        loadApiToken();
+    } catch (e) {
+        setStatus("apiTokenStatus", e.message, "error");
+    }
+}
+
 // ── Service tokens (admin) ──
 function serviceRow(service, label, info) {
     const id = "svc_" + service.replace(/[^A-Za-z0-9]/g, "_");
@@ -626,9 +673,11 @@ fetchAuthStatus().then(cfg => {
     document.getElementById("accountRole").textContent = cfg.role || "";
     const admin = cfg.role === "admin";
     document.getElementById("ciTokenSection").hidden = !admin;
+    document.getElementById("apiTokenSection").hidden = !admin;
     document.getElementById("serviceTokensSection").hidden = !admin;
     if (admin) {
         loadCiToken().catch(() => {});
+        loadApiToken().catch(() => {});
         loadServiceTokens().catch(() => {});
     }
 });

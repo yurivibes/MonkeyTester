@@ -269,7 +269,7 @@ Login is always required (`viewer_auth.py`; gate: `TestViewerHandler._authorize`
   the env is ignored: `apply_to_environ` drops those variables from the viewer's environment and
   sets `CONTROLLER_TOKEN`/`MT_PLUGIN_TOKEN_<NAME>` from the file (at start and on every token save),
   and the runner gets `apply_to_environ(os.environ.copy())`.
-- Roles: `admin` = everything; `user` = everything except Users, the CI token and service tokens
+- Roles: `admin` = everything; `user` = everything except Users, the CI token, the API token and service tokens
   (those routes answer 403 to users).
 
 | Method | Route | Description |
@@ -281,6 +281,8 @@ Login is always required (`viewer_auth.py`; gate: `TestViewerHandler._authorize`
 | POST | `/api/users` | Admin, ONE action: `{"create": {username, password, role?}}` (409 exists), `{"reset_password": {username, password}}` (ends that user's sessions), `{"delete": username}` (not yourself, not the last admin; ends their sessions), `{"set_role": {username, role}}` (the last admin can't be demoted). Returns `{ok, users}` |
 | GET | `/api/config/ci-token` | Admin. `{configured, last4, saved_at}` |
 | POST | `/api/config/ci-token` | Admin. `{"generate": true}` → `{token, configured, last4, saved_at}` (the only time the token is shown; replaces the old one); `{"remove": true}` |
+| GET | `/api/config/api-token` | Admin. `{configured, last4, saved_at}` of the API token (API — Test runs) |
+| POST | `/api/config/api-token` | Admin. `{"generate": true}` → `{token, configured, last4, saved_at}` (shown only this once; replaces the old one); `{"remove": true}` |
 | GET | `/api/config/service-tokens` | Admin. `{controller: {url, configured, last4, saved_at}, plugins: [{name, kind: device|build, url, configured, last4, saved_at}]}` |
 | POST | `/api/config/service-tokens` | Admin. `{"set": {"service": "controller"|"plugin:<name>", "token"}}` — checked first (controller `GET <CONTROLLER_URL>/devices` with `X-Controller-Token`, device plugin `GET /devices`, build plugin `GET /config`, with `X-Plugin-Token`); rejected → 400, unreachable → 502, nothing stored. `{"remove": service}` |
 
@@ -384,7 +386,9 @@ Variables: a bare `KEY=VALUE` step (no space before `=`) stores a value and ever
 | `tests/test_record_test.py` | Tests for Record test: SYSTEM: WAIT threshold/rounding/cap/format (and that the runner parses it back), the Home/Back/Recents/Swipe back buttons → `MOBILE:` steps with no AI call, swipe direction, step building with advertised commands (missing command → comment), recorder state (one per device, per user, idle expiry), the `/api/record/*` routes with a fake AI plugin that enforces the pairing token (logging through `/api/device-action`, cap 409, auth + CSRF), and Open PR forwarding to `tests/fake_build_plugin.py` `POST /repos/<o>/<r>/tests` (pairing token enforced; existing + new case, file_exists/case_exists/unknown_case/unknown_branch/forbidden verbatim, bad names, missing token). |
 | `tests/test_device_config.py` | Device-config panel relays against a fake ESP32-SERVER plugin that ENFORCES its pairing token and serves the new GET /config shape (running `config` per board, an unreadable `no_answer` board, POST /config 405): `/api/plugins` `device_config`, GET device-config (password scrubbed, wrong token 502), POST device-config 405 without calling the plugin, device-job flash relays (all values + `timeout_ms`, Open network `""`, blank password left out, `wait=20`, only `flash` — config/reboot/expect/`firmware_dir` 400 before the plugin, another action's job 404), admin-only/401/CSRF gates, AI/build/unknown rows, and static checks of plugins.html (one section: board picker, Build & Flash + variant, busy disables every control, password never filled, old two-part UI gone). |
 | `ci/mt-submit/submit.py` | CI upload script (served at `GET /ci/submit.py`); sends `MT_CI_TOKEN` as `Authorization: Bearer` when set. (The composite action `ci/mt-submit/action.yml` was removed in #80.) |
-| `viewer_auth.py` | Accounts (seed admin/admin, migration, scrypt, sessions, users admin), login throttle, CI token, runner token, `service_tokens.json` (env import once, `apply_to_environ`). |
+| `viewer_auth.py` | Accounts (seed admin/admin, migration, scrypt, sessions, users admin), login throttle, CI token, API token, runner token, `service_tokens.json` (env import once, `apply_to_environ`). |
+| `run_requests.py` | `POST /api/v1/test-runs` checks (project, branch, cases, build scripts, runnable devices) and the GET answer's shape; see API — Test runs. |
+| `tests/test_run_requests.py` | API — Test runs: token gate (API token only opens these routes, CI token doesn't), defaults, every error code with nothing started, runnable rules, status route. |
 | `tests/test_viewer_auth.py` | Tests for login, accounts, CSRF, throttle, CI/runner/service tokens. |
 | `tests/test_device_action.py` | Tests for the Devices page remote control: `POST /api/device-action/{id}` validation/allowlist, auth + CSRF gate, forwarding to `tests/fake_mobile_controller.py` (which now answers `GET /devices/<id>/screen` and records `POST /devices/<id>/actions`), error mapping, `GET /api/device-screen/{id}`. `tests/fake_mobile_controller.py` now also answers `GET /devices/<id>/frame` (a tiny 1080x2388 PNG, `FRAME`, counted in `frames`). |
 | `tests/fake_build_plugin.py` | Test helper: an in-process fake build plugin answering the whole contract (used by `test_builds.py`, `test_build_plugin_client.py`). It also answers POST /repos/<o>/<r>/tests (capability write_tests, with the spec's checks) for test_record_test.py. |
@@ -476,7 +480,7 @@ Variables: a bare `KEY=VALUE` step (no space before `=`) stores a value and ever
 | `Conf/device_names.json` | Device id → friendly name |
 | `build_config.json` | Build & Test projects (0600, git-ignored; see API — Build & Test). Build plugin registrations are in `Run/config.json` `plugins` |
 | `auth_config.json` | Accounts and sessions (0600, git-ignored; see API — Authentication) |
-| `service_tokens.json` | CI token and the tokens sent to the Mobile Controller and plugins (0600, git-ignored, plaintext at rest) |
+| `service_tokens.json` | CI token, API token and the tokens sent to the Mobile Controller and plugins (0600, git-ignored, plaintext at rest) |
 | `gitea_config.json` | Old built-in Gitea client settings: read once to migrate, never written; the viewer hands its url+token to the build-local plugin once, then renames it `gitea_config.json.migrated` without the token |
 
 ## Result Storage

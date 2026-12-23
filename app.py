@@ -29,6 +29,7 @@ builds.TOKEN_LOOKUP = auth.plugin_token
 sys.path.insert(0, str(Path(__file__).resolve().parent / "mt-tests" / "scripts"))
 import device_requirements  # noqa: E402 (the runner's DEVICE line parser, shared)
 import case_order  # noqa: E402 (the runner's case run order, shared)
+import run_requests  # noqa: E402 (POST /api/v1/test-runs; needs device_requirements on the path)
 
 TEST_DIR = Path(__file__).parent / "Run"
 CONFIG_FILE = TEST_DIR / "config.json"
@@ -3361,6 +3362,13 @@ def _is_result_route(path):
     return path.startswith("/api/runs/") and path.endswith("/result")
 
 
+def _is_test_runs_route(method, path):
+    """The routes the API token opens: start a test run, read its state."""
+    if method == "POST":
+        return path == run_requests.ROUTE
+    return method in ("GET", "HEAD") and path.startswith(run_requests.ROUTE + "/")
+
+
 def build_upload_allowed(build):
     """True while a build the viewer started still waits for its upload: not
     finished and no run attached yet. Its id then works once as the upload's
@@ -3394,7 +3402,7 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
 
     # ─── Auth gate ───
     auth_user = None    # {"username", "role", "default_password"} of the session
-    auth_via = None     # "session", "ci_token", "runner", "build_request", None
+    auth_via = None     # "session", "ci_token", "api_token", "runner", "build_request", None
 
     def _cookie_name(self):
         """This instance's session cookie name (mt_auth_<port>)."""
@@ -3449,6 +3457,12 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
                 self.auth_via = "ci_token"
                 return True
             self.send_json_status(401, {"error": "invalid CI token"})
+            return False
+        if _is_test_runs_route(method, path) and self.headers.get("Authorization"):
+            if auth.api_token_valid(self.headers.get("Authorization")):
+                self.auth_via = "api_token"
+                return True
+            self.send_json_status(401, {"error": "invalid API token", "code": "unauthorized"})
             return False
         if self.auth_user:
             if writes and not self._origin_ok(required=True):
@@ -3585,6 +3599,21 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
         elif data.get("remove") is True:
             auth.remove_ci_token()
             self.send_json(auth.ci_token_info())
+        else:
+            self.send_json_status(400, {"error": 'send {"generate": true} or {"remove": true}'})
+
+    def handle_api_token(self):
+        """POST /api/config/api-token (admin): {"generate": true} -> the new
+        token, shown this once; {"remove": true}."""
+        data = self._read_json_body()
+        if data is None:
+            return
+        if data.get("generate") is True:
+            token = auth.generate_api_token()
+            self.send_json({"token": token, **auth.api_token_info()})
+        elif data.get("remove") is True:
+            auth.remove_api_token()
+            self.send_json(auth.api_token_info())
         else:
             self.send_json_status(400, {"error": 'send {"generate": true} or {"remove": true}'})
 
@@ -3781,6 +3810,9 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
         elif path == "/api/config/ci-token":
             if self._admin_required():
                 self.send_json(auth.ci_token_info())
+        elif path == "/api/config/api-token":
+            if self._admin_required():
+                self.send_json(auth.api_token_info())
         elif path == "/api/config/service-tokens":
             if self._admin_required():
                 self.send_json(self.service_tokens_view())
@@ -3789,6 +3821,8 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
             self.send_file_bytes(SUBMIT_SCRIPT.read_bytes(), "text/x-python; charset=utf-8")
 
         # API endpoints
+        elif path.startswith(run_requests.ROUTE + "/"):
+            self.serve_test_run(path[len(run_requests.ROUTE) + 1:])
         elif path.startswith("/api/runs/") and path.endswith("/result"):
             run = path[len("/api/runs/"):-len("/result")]
             if not RUN_ID_PATTERN.match(run) or not (TEST_DIR / run).is_dir():
@@ -4535,6 +4569,9 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
         elif parsed.path == "/api/config/ci-token":
             if self._admin_required():
                 self.handle_ci_token()
+        elif parsed.path == "/api/config/api-token":
+            if self._admin_required():
+                self.handle_api_token()
         elif parsed.path == "/api/config/service-tokens":
             if self._admin_required():
                 self.handle_service_tokens()
@@ -4624,6 +4661,8 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
                 legacy_gitea_plugin(_builds().load_config()), {"token": None}))
         elif parsed.path == "/api/builds":
             self.handle_start_build()
+        elif parsed.path == run_requests.ROUTE:
+            self.handle_test_run_request()
         elif parsed.path.startswith("/api/builds/") and parsed.path.endswith("/cancel"):
             build_id = parsed.path[len("/api/builds/"):-len("/cancel")]
             self._build_call(lambda: _builds().cancel_build(build_id, get_run_result))
@@ -4892,6 +4931,51 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
         self._build_call(lambda: _builds().create_build(
             data.get("repo"), data.get("branch"), data.get("platforms"), data.get("cases"), user,
             devices=data.get("devices")))
+
+    def _send_build_error(self, e):
+        body = {"error": str(e), **e.extra}
+        if e.code:
+            body["code"] = e.code
+        self.send_json_status(e.status or 502, body)
+
+    def handle_test_run_request(self):
+        """POST /api/v1/test-runs {repo, branch, platforms?, cases?, devices?}
+        (API token or a session): check the project, branch, cases, build
+        scripts and devices (run_requests.prepare), then start a Build & Test
+        build. 202 with the run's state; any failed check is an error answer
+        and nothing is recorded (see run_requests for the codes)."""
+        data = self._read_json_body()
+        if data is None:
+            return
+        try:
+            plan = run_requests.prepare(data, get_controller_devices, load_device_names())
+            user = (self.auth_user or {}).get("username") or "api"
+            build = _builds().create_build(plan["repo"], plan["branch"], plan["platforms"], plan["cases"],
+                                           user, devices=plan["devices"])
+        except builds.BuildError as e:
+            self._send_build_error(e)
+            return
+        body = {**run_requests.view(build, get_run_result, self.headers.get("Host", "")),
+                "warnings": plan["warnings"]}
+        if build.get("state") == "dispatch_failed":
+            # The plugin refused the start after every check passed (or went
+            # away): the build is recorded with the reason, like the form's.
+            self.send_json_status(502, {**body, "code": "dispatch_failed",
+                                        "error": build.get("error") or "the build plugin refused the build"})
+            return
+        self.send_json_status(202, body)
+
+    def serve_test_run(self, build_id):
+        """GET /api/v1/test-runs/<build id> (API token or a session): the
+        build refreshed from its plugin, with each attached run's result."""
+        try:
+            build = _builds().refresh_build(_builds().load_build(build_id), get_run_result, force=True)
+        except builds.BuildError as e:
+            if e.status == 404:
+                e.code = e.code or "not_found"
+            self._send_build_error(e)
+            return
+        self.send_json(run_requests.view(build, get_run_result, self.headers.get("Host", "")))
 
     def _wait_for_new_run_dir(self, existing_names, timeout=15.0):
         """Poll TEST_DIR for a run_N directory that didn't exist before
