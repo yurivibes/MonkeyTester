@@ -82,6 +82,7 @@ TestViewerHandler (HTTP request handler)
   ├─ POST: /api/run-test (build plugin upload of app + tests for a known build, launch run_on_device.py)
   ├─ POST: /api/config, /api/config/devices
   ├─ Build & Test: /api/config/build*, /api/builds* incl. /log and /cancel (builds.py → build plugins), GET /ci/submit.py
+  ├─ Integrations: POST /api/v1/test-runs, GET /api/v1/test-runs/<id> (API token; run_requests.py checks, then builds.py)
   ├─ Controller proxies: /devices, /api/devices/events, /stream/{id}, /api/frame/{id},
   │                      /api/device-screen/{id}, POST /api/device-action/{id}
   ├─ Upload app: POST /api/apps, POST /api/apps/{entry_id}/install (staged until installed)
@@ -217,7 +218,7 @@ Recordings are made on the controller and downloaded to the run's `outputs/` whe
 | `Run/config.json` | Viewer config: video size, theme, Test Variables, the `plugins` map (device and build plugin registrations), the AI plugin address (`visual_plugin_url`) and pairing token, the Mobile Controller address (`controller_url`) |
 | `build_config.json` | Build & Test projects `[{repo, plugin, branch}]` (0600, git-ignored) |
 | `auth_config.json` | Accounts and sessions (0600, git-ignored) |
-| `service_tokens.json` | CI token and the tokens the viewer sends to the Mobile Controller and plugins (0600, git-ignored) |
+| `service_tokens.json` | CI token, API token and the tokens the viewer sends to the Mobile Controller and plugins (0600, git-ignored) |
 | `Run/.builds/` | Build records, one `build_<12 hex>.json` per Build & Test build |
 | `Run/.uploads/` | Transient staging for web-uploaded apps and tests |
 | `Run/apps/` | Devices page uploads staged until installed (deleted by the install call, or after 1 h), one `<entry_id>/` dir each (`app.apk`/`app.ipa` + `meta.json`) |
@@ -302,6 +303,11 @@ reason appears as the error next to them.
 - CI token (`Authorization: Bearer`, `hmac.compare_digest`) opens only `POST /api/run-test` and
   `GET /api/runs/<run>/result`. Without it, `/api/run-test` takes an upload only for a viewer
   build that is still waiting for its upload (no run attached yet) — how build-local uploads.
+- API token (`Authorization: Bearer`, `hmac.compare_digest`, Settings → Configuration → API token)
+  opens only `POST /api/v1/test-runs` and `GET /api/v1/test-runs/<id>`: integrations (n8n) start
+  a Build & Test build by project + branch, with no files. `run_requests.py` checks the project,
+  branch, cases, build scripts and runnable controller devices before anything is recorded, and
+  answers every failure as an error (409 `devices_unavailable` lists the runnable devices).
 - The runner proves itself on `POST /api/press-event` with `MT_RUNNER_TOKEN`, a secret made at
   each viewer start and passed in the runner's environment.
 - Service tokens (Mobile-Controller, every plugin) live in `service_tokens.json` (0600,

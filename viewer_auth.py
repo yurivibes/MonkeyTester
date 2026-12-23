@@ -437,6 +437,41 @@ def ci_token_valid(header_value):
     return hmac.compare_digest(value[len("Bearer "):].strip().encode(), expected.encode())
 
 
+# The API token (Settings → Configuration → API token): integrations such as
+# n8n send it to start a Build & Test run by project + branch and read its
+# state (POST /api/v1/test-runs, GET /api/v1/test-runs/<id>), nothing else.
+# Kept apart from the CI token, so each credential opens only its own routes.
+
+def api_token_info():
+    return token_info(load_tokens().get("api"))
+
+
+def generate_api_token():
+    """A new API token (replaces the old one). Returned exactly once."""
+    token = secrets.token_urlsafe(32)
+    with _LOCK:
+        data = load_tokens()
+        data["api"] = _entry(token)
+        save_tokens(data)
+    return token
+
+
+def remove_api_token():
+    with _LOCK:
+        data = load_tokens()
+        data["api"] = {"token": "", "saved_at": int(time.time())}
+        save_tokens(data)
+
+
+def api_token_valid(header_value):
+    """True for `Authorization: Bearer <the API token>`."""
+    expected = (load_tokens().get("api") or {}).get("token") or ""
+    value = header_value or ""
+    if not expected or not value.startswith("Bearer "):
+        return False
+    return hmac.compare_digest(value[len("Bearer "):].strip().encode(), expected.encode())
+
+
 def runner_token_valid(value):
     return bool(value) and hmac.compare_digest(value.encode(), RUNNER_TOKEN.encode())
 
