@@ -77,7 +77,8 @@ def load_device_names():
     """Friendly device names: {device id: name}.
 
     An older file is a list of {path, name, adb_host} or a dict keyed by capture
-    path. Only entries that name a device id still mean anything.
+    path. Only entries that name a device id still mean anything, and only
+    string names count (a hand-edited or older file may hold anything).
     """
     if not CONFIG_DEVICES_FILE.exists():
         return {}
@@ -87,16 +88,25 @@ def load_device_names():
     except Exception:
         return {}
     if isinstance(data, list):
-        return {e["adb_host"]: e.get("name", "") for e in data if e.get("adb_host")}
-    return {k: v for k, v in data.items() if not k.startswith("/dev/")}
+        return {e["adb_host"]: e.get("name", "") for e in data
+                if isinstance(e, dict) and isinstance(e.get("adb_host"), str) and e["adb_host"]
+                and isinstance(e.get("name", ""), str)}
+    if not isinstance(data, dict):
+        return {}
+    return {k: v for k, v in data.items() if not k.startswith("/dev/") and isinstance(v, str)}
+
+
+DEVICE_NAME_MAX = 200  # POST /api/config/devices: longest friendly name
 
 
 def save_device_names(data):
-    """Save device config list."""
+    """Save device config list (atomically: run pages read it constantly)."""
     CONF_DIR.mkdir(parents=True, exist_ok=True)
-    with open(CONFIG_DEVICES_FILE, "w") as f:
+    tmp = CONFIG_DEVICES_FILE.with_name(f".{CONFIG_DEVICES_FILE.name}.{uuid.uuid4().hex[:8]}.tmp")
+    with open(tmp, "w") as f:
         json.dump(data, f, indent=2)
         f.write("\n")
+    os.replace(tmp, CONFIG_DEVICES_FILE)
 
 
 def _controller_url():
@@ -1798,6 +1808,33 @@ def save_config(data):
     sec.write_private_json(CONFIG_FILE, data)
 
 
+# Run/config.json keys that only their own route may write: each holds a
+# token or decides where one is sent, and those routes validate the value
+# (/health, GET /devices, GET /config with the token), gate renames to
+# admins and refuse edits in managed mode. POST /api/config refuses them.
+CONFIG_ROUTE_OWNED_KEYS = {
+    "visual_api_key": "/api/config/visual-model",
+    "visual_plugin_url": "/api/config/plugins",
+    "visual_plugin": "/api/config/plugins",
+    "plugins": "/api/config/plugins",
+    "controller_url": "/api/config/controller",
+}
+
+
+def public_config(config):
+    """Run/config.json as GET/POST /api/config show it: without the AI
+    pairing token copy (visual_api_key) or any token left in a plugin
+    entry. Tokens are never returned (SECURITY.md, "Secret files")."""
+    out = dict(config)
+    out.pop("visual_api_key", None)
+    plugins = out.get("plugins")
+    if isinstance(plugins, dict):
+        out["plugins"] = {name: ({k: v for k, v in entry.items() if k != "token"}
+                                 if isinstance(entry, dict) else entry)
+                          for name, entry in plugins.items()}
+    return out
+
+
 def detect_file_type(filepath):
     ext = filepath.suffix.lower()
     if ext in (".mp4",):
@@ -2397,24 +2434,21 @@ def get_runs(sort="newest", project=""):
         all_dirs.sort(key=lambda x: x[0], reverse=True)
 
     # Determine running status and final status per run
-    def _get_status(name):
+    def _get_status(name, running, counts):
         """Return status badge text: Running, Fail, Pass, or Error."""
         # If currently running
-        if _is_running(name):
+        if running:
             return "Running"
         # Check metadata for final result
         meta = get_run_metadata(name)
         if meta:
             if meta.get("status") == "interrupted":
                 return "Error"
-            failed = meta.get("failed", 0)
-            passed = meta.get("passed", 0)
-            total = meta.get("total", 0)
-            if failed > 0:
+            if counts["failed"] > 0:
                 return "Fail"
-            if meta.get("record_snapshots") and (passed > 0 or total > 0):
+            if meta.get("record_snapshots") and (counts["passed"] > 0 or counts["reported_total"] > 0):
                 return "Recording"
-            if passed > 0 or total > 0:
+            if counts["passed"] > 0 or counts["reported_total"] > 0:
                 return "Pass"
         return "Error"
 
@@ -2433,11 +2467,18 @@ def get_runs(sort="newest", project=""):
                 return 0
 
         passed, failed = _int("passed"), _int("failed")
-        return {"passed": passed, "failed": failed, "total": max(_int("total"), passed + failed)}
+        return {"passed": passed, "failed": failed, "total": max(_int("total"), passed + failed),
+                "reported_total": _int("total")}
 
-    return [{"name": name, "date": date_str, "branch": branch, "repo": repo, **commit,
-             "is_running": _is_running(name), "status": _get_status(name), **_get_counts(name)}
-            for name, ts, date_str, branch, repo, commit in all_dirs]
+    out = []
+    for name, ts, date_str, branch, repo, commit in all_dirs:
+        running = _is_running(name)
+        counts = _get_counts(name)
+        status = _get_status(name, running, counts)
+        counts.pop("reported_total")
+        out.append({"name": name, "date": date_str, "branch": branch, "repo": repo, **commit,
+                    "is_running": running, "status": status, **counts})
+    return out
 
 
 def delete_runs(names):
@@ -2523,13 +2564,19 @@ def get_dashboard_data(period="days", range_=None, project=""):
         if run_date < cutoff and status != 'running':
             continue
 
+        def _count(key):
+            try:
+                return max(int(meta.get(key) or 0), 0)
+            except (TypeError, ValueError):
+                return 0
+
         all_runs.append({
             'name': name,
             'ts': int(m.group(1)),
             'status': status,
-            'passed': meta.get('passed', 0),
-            'failed': meta.get('failed', 0),
-            'total': meta.get('total', 0),
+            'passed': _count('passed'),
+            'failed': _count('failed'),
+            'total': _count('total'),
             'is_running': status == 'running',
             'date': run_date,
         })
@@ -2864,15 +2911,19 @@ def get_run_files(run, device_id=None):
 
 
 def get_run_metadata(run, device_id=None):
-    """Get run metadata from run_metadata.json."""
+    """Get run metadata from run_metadata.json: a dict, or None when the run
+    has none or it can't be read as a JSON object (e.g. a damaged file), so
+    one bad run never breaks the run list or the dashboards."""
     run_dir = get_device_run_dir(run, device_id)
     if not run_dir:
         return None
     meta_file = run_dir / "run_metadata.json"
-    if meta_file.exists():
+    try:
         with open(meta_file) as f:
-            return json.load(f)
-    return None
+            meta = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return meta if isinstance(meta, dict) else None
 
 
 def get_run_stream_device(run, device_id=None):
@@ -4019,7 +4070,7 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
 
         # Config endpoint
         elif path == "/api/config":
-            self.send_json(load_config())
+            self.send_json(public_config(load_config()))
 
         # Dashboard endpoint
         elif path == "/api/dashboard":
@@ -4405,17 +4456,27 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
         cache_file = cache_dir / f"{cache_key}.webm"
 
         if not cache_file.exists() or os.path.getsize(cache_file) < 1000:
-            # Full conversion to WebM
+            # Full conversion to WebM, into a temp file renamed in only once
+            # ffmpeg succeeded: a failed, timed-out or concurrent conversion
+            # never leaves a partial file that later requests would serve.
+            part_file = cache_dir / f"{cache_key}.{uuid.uuid4().hex[:8]}.part"
             # argv list, no shell; video_path is an absolute path under Run/.
-            proc = subprocess.run(  # nosec B603,B607
-                ['ffmpeg', '-nostdin', '-y', '-i', str(video_path),
-                 '-c:v', 'libvpx-vp9', '-b:v', '150k', '-minrate', '50k', '-maxrate', '250k',
-                 '-pix_fmt', 'yuv420p', '-c:a', 'libopus',
-                 '-f', 'webm', str(cache_file)],
-                capture_output=True, text=True, timeout=300
-            )
-            if proc.returncode != 0:
-                print(f"CONVERT ERROR: {proc.stderr[:200]}", file=sys.stderr, flush=True)
+            try:
+                proc = subprocess.run(  # nosec B603,B607
+                    ['ffmpeg', '-nostdin', '-y', '-i', str(video_path),
+                     '-c:v', 'libvpx-vp9', '-b:v', '150k', '-minrate', '50k', '-maxrate', '250k',
+                     '-pix_fmt', 'yuv420p', '-c:a', 'libopus',
+                     '-f', 'webm', str(part_file)],
+                    capture_output=True, text=True, timeout=300
+                )
+                error = proc.stderr[:200] if proc.returncode != 0 else None
+            except (OSError, subprocess.TimeoutExpired) as e:
+                error = str(e)[:200]
+            if error is None:
+                os.replace(part_file, cache_file)
+            else:
+                part_file.unlink(missing_ok=True)
+                print(f"CONVERT ERROR: {error}", file=sys.stderr, flush=True)
                 self.send_error(500)
                 return
 
@@ -4439,13 +4500,21 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
         return load_device_names()
 
     def save_device_names_from_request(self):
-        """Handle POST to /api/config/devices — body: {device id: name}."""
+        """Handle POST to /api/config/devices — body: {device id: name}, every
+        name a string (DEVICE_NAME_MAX characters at most)."""
         body = self._body()
         try:
             data = json.loads(body)
             if not isinstance(data, dict):
                 self.send_json_status(400, {"error": "Expected a JSON object"})
                 return
+            for key, name in data.items():
+                if not key or len(key) > 128 or not isinstance(name, str) \
+                        or len(name) > DEVICE_NAME_MAX:
+                    self.send_json_status(400, {"error": f"the name of {key[:64]!r} must be a "
+                                                         f"string of at most {DEVICE_NAME_MAX} "
+                                                         "characters"})
+                    return
             save_device_names(data)
             self.send_json(data)
         except Exception:
@@ -4575,8 +4644,9 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
         elif parsed.path == "/api/config/service-tokens":
             if self._admin_required():
                 self.handle_service_tokens()
-        # /api/config merges any key into Run/config.json, including the
-        # visual model endpoint.
+        # /api/config merges keys into Run/config.json, except the ones a
+        # dedicated route owns (CONFIG_ROUTE_OWNED_KEYS: tokens and the
+        # addresses tokens are sent to).
         elif parsed.path == "/api/config":
             self.update_config()
         elif parsed.path == "/api/config/devices":
@@ -5357,6 +5427,12 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
             if "theme" in data and data["theme"] not in THEMES:
                 self.send_json_status(400, {"error": "unknown theme"})
                 return
+            owned = sorted(k for k in data if k in CONFIG_ROUTE_OWNED_KEYS)
+            if owned:
+                self.send_json_status(400, {"error": f"{owned[0]} is saved through "
+                                                     f"{CONFIG_ROUTE_OWNED_KEYS[owned[0]]}, "
+                                                     "not /api/config"})
+                return
             # Settings -> Test Variables: `test_variables` is the one key with
             # a shape to check, so a mistyped save is rejected with a message
             # the settings page can show instead of poisoning every later run.
@@ -5398,7 +5474,7 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
                             merged.pop(repo, None)
                     config["project_variables"] = merged
                 save_config(config)
-            self.send_json(config)
+            self.send_json(public_config(config))
         except Exception:
             self.send_error(400)
 

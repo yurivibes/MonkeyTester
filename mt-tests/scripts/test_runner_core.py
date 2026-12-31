@@ -228,8 +228,7 @@ def _update_root_device(device_id, **changes):
     metadata["active_device_id"] = (
         device_id if changes.get("status") == "running" else metadata.get("active_device_id")
     )
-    with open(meta_path, "w") as f:
-        json.dump(metadata, f, indent=2)
+    _write_json_atomic(meta_path, metadata)
 
 
 def initialize_multi_device_run(devices, ios_placeholder=False, branch=None,
@@ -308,8 +307,7 @@ def initialize_multi_device_run(devices, ios_placeholder=False, branch=None,
     if branch:
         metadata["branch"] = branch
     metadata.update(run_flags())
-    with open(_root_metadata_path(), "w") as f:
-        json.dump(metadata, f, indent=2)
+    _write_json_atomic(_root_metadata_path(), metadata)
 
 
 def finish_multi_device_run(passed, failed, success):
@@ -333,8 +331,7 @@ def finish_multi_device_run(passed, failed, success):
         "completed": _ts(),
         "active_device_id": None,
     })
-    with open(meta_path, "w") as f:
-        json.dump(metadata, f, indent=2)
+    _write_json_atomic(meta_path, metadata)
 
 
 def mark_multi_device_failed(device_id, message):
@@ -407,8 +404,8 @@ def record_setup_failure(test_files, device_id, message, log_file=None, unavaila
     reasons = {**reasons, **(unavailable or {})}
     pending_tests = [_write_unavailable_test(i, tf, reasons.get(tf, message), log)
                      for i, tf in enumerate(test_files)]
-    with open(PROJECT_ROOT / "pending_tests.json", "w") as f:
-        json.dump({"phase": "unavailable", "message": message, "tests": pending_tests}, f, indent=2)
+    _write_json_atomic(PROJECT_ROOT / "pending_tests.json",
+                       {"phase": "unavailable", "message": message, "tests": pending_tests})
     total = len(test_files)
     _update_root_device(device_id, status="unavailable", passed=0, failed=0, cancelled=0,
                         unavailable=total, total=total, completed=_ts(), error=message, log=log)
@@ -712,14 +709,21 @@ class ConfigChangedError(Exception):
 
 
 def _write_json_atomic(path, data):
-    """Write JSON as a complete replacement so polling clients never see partial data."""
+    """Write JSON as a complete replacement so polling clients never see partial data.
+    A write that fails half-way leaves the previous file as it was (and no temp file)."""
+    path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(
         mode="w", encoding="utf-8", dir=path.parent, delete=False
     ) as tmp:
-        json.dump(data, tmp, indent=2)
-        tmp.write("\n")
         temp_name = tmp.name
+        try:
+            json.dump(data, tmp, indent=2)
+            tmp.write("\n")
+        except BaseException:
+            tmp.close()
+            os.unlink(temp_name)
+            raise
     Path(temp_name).replace(path)
 
 
@@ -753,9 +757,7 @@ def initialize_run_progress(phase, message):
                 meta["status"] = "failed"
                 meta["error"] = message
                 meta["completed"] = _ts()
-                OUTPUTS_DIR.parent.mkdir(parents=True, exist_ok=True)
-                with open(meta_path, "w") as f:
-                    json.dump(meta, f, indent=2)
+                _write_json_atomic(meta_path, meta)
             except Exception:
                 pass
 
@@ -2831,9 +2833,7 @@ def save_run_metadata(apk_version=None, apk_package=None, apk_path=None,
         'failed': 0,
         'total': 0,
     }
-    OUTPUTS_DIR.parent.mkdir(parents=True, exist_ok=True)
-    with open(meta_path, 'w') as f:
-        json.dump(meta, f, indent=2)
+    _write_json_atomic(meta_path, meta)
     if device_id:
         _update_root_device(
             device_id,
@@ -2861,8 +2861,7 @@ def update_run_metadata(status='completed', passed=0, failed=0, total=0, device_
         meta['unavailable'] = unavailable
         meta['total'] = total
         meta['completed'] = _ts()
-        with open(meta_path, 'w') as f:
-            json.dump(meta, f, indent=2)
+        _write_json_atomic(meta_path, meta)
         if device_id:
             _update_root_device(
                 device_id,
