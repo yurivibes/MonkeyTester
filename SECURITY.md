@@ -194,6 +194,12 @@ Shared helpers live in `security_utils.py` and are unit-tested in `tests/test_se
   `service_tokens.json`. Both are written atomically with mode 0600, and an existing looser
   `Run/config.json` is tightened at start. `build_config.json` (projects) works the same way. Tokens are never logged; GETs return only
   `{configured, last4}`.
+- `GET /api/config` (and the answer of `POST /api/config`) leaves out `visual_api_key` and any
+  `token` in a `plugins` entry. `POST /api/config` refuses (400) the keys a dedicated route owns
+  because they hold a token or name where one is sent: `visual_api_key`, `visual_plugin_url`,
+  `visual_plugin`, `plugins` (→ `/api/config/plugins`, `/api/config/visual-model`) and
+  `controller_url` (→ `/api/config/controller`). Those routes validate the address first, keep
+  renames admin-only and lock the AI address in managed mode; the generic merge must not bypass them.
 - Secrets are plaintext at rest, readable by the viewer's user.
 
 ### Static analysis

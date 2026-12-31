@@ -22,6 +22,22 @@ import builds
 import recorder
 import security_utils as sec
 import viewer_auth as auth
+# Themes, shared CSS and JS (re-exported: tests and serve_page read them here).
+from ui_assets import (THEMES, THEMES_CSS, SETTINGS_CSS, SHARED_CSS,  # noqa: F401
+                       SHARED_JS, theme_css, theme_info)
+# Login gate and account routes (mixed into TestViewerHandler).
+from auth_routes import (API_PREFIXES, PUBLIC_GET, PUBLIC_POST, AuthRoutesMixin,  # noqa: F401
+                         _expired_cookie, _is_result_route, _is_test_runs_route,
+                         _session_cookie)
+# Remote-control input validation (re-exported: tests use app.validate_device_action).
+from device_actions import (DEVICE_ACTION_INT_KEYS, DEVICE_ACTION_MAX_COORD,  # noqa: F401
+                            DEVICE_ACTION_MAX_DURATION_MS, DEVICE_ACTION_MAX_TEXT, DEVICE_ID_RE,
+                            validate_device_action)
+# /api/run-test upload parsing and layout checks (re-exported: tests use app.plan_test_upload).
+from run_upload import (CASE_NAME_RE, MAX_APK_BYTES, MAX_BUILD_LOG_BYTES,  # noqa: F401
+                        MAX_PAYLOAD_BYTES, MAX_PAYLOAD_FILES_PER_CASE, MAX_SNAPSHOT_BYTES,
+                        MAX_SNAPSHOT_FILES, MAX_TXT_BYTES, PAYLOAD_SEGMENT_RE, SNAPSHOT_PATH_RE,
+                        _payload_rel_error, _plan_payloads, parse_multipart_form, plan_test_upload)
 
 # Build plugin pairing tokens come from Settings (service_tokens.json).
 builds.TOKEN_LOOKUP = auth.plugin_token
@@ -77,7 +93,8 @@ def load_device_names():
     """Friendly device names: {device id: name}.
 
     An older file is a list of {path, name, adb_host} or a dict keyed by capture
-    path. Only entries that name a device id still mean anything.
+    path. Only entries that name a device id still mean anything, and only
+    string names count (a hand-edited or older file may hold anything).
     """
     if not CONFIG_DEVICES_FILE.exists():
         return {}
@@ -87,16 +104,25 @@ def load_device_names():
     except Exception:
         return {}
     if isinstance(data, list):
-        return {e["adb_host"]: e.get("name", "") for e in data if e.get("adb_host")}
-    return {k: v for k, v in data.items() if not k.startswith("/dev/")}
+        return {e["adb_host"]: e.get("name", "") for e in data
+                if isinstance(e, dict) and isinstance(e.get("adb_host"), str) and e["adb_host"]
+                and isinstance(e.get("name", ""), str)}
+    if not isinstance(data, dict):
+        return {}
+    return {k: v for k, v in data.items() if not k.startswith("/dev/") and isinstance(v, str)}
+
+
+DEVICE_NAME_MAX = 200  # POST /api/config/devices: longest friendly name
 
 
 def save_device_names(data):
-    """Save device config list."""
+    """Save device config list (atomically: run pages read it constantly)."""
     CONF_DIR.mkdir(parents=True, exist_ok=True)
-    with open(CONFIG_DEVICES_FILE, "w") as f:
+    tmp = CONFIG_DEVICES_FILE.with_name(f".{CONFIG_DEVICES_FILE.name}.{uuid.uuid4().hex[:8]}.tmp")
+    with open(tmp, "w") as f:
         json.dump(data, f, indent=2)
         f.write("\n")
+    os.replace(tmp, CONFIG_DEVICES_FILE)
 
 
 def _controller_url():
@@ -267,61 +293,6 @@ def fetch_device_frame(device_id):
             return resp.read(), None
     except Exception as e:
         return None, f"controller frame fetch failed: {e}"
-
-
-DEVICE_ID_RE = re.compile(r"[0-9A-Za-z][0-9A-Za-z:._-]{3,}")
-
-# POST /api/device-action/<id> (stream.html remote control): the only
-# actions, keys and values the viewer forwards to the controller's
-# POST /devices/<id>/actions. Coordinates are device pixels.
-DEVICE_ACTION_MAX_COORD = 20000
-DEVICE_ACTION_MAX_DURATION_MS = 10000
-DEVICE_ACTION_MAX_TEXT = 500
-_COORD = (0, DEVICE_ACTION_MAX_COORD)
-_DURATION = (1, DEVICE_ACTION_MAX_DURATION_MS)
-# action -> ({required int key: (min, max)}, {optional int key: (min, max)})
-DEVICE_ACTION_INT_KEYS = {
-    "tap": ({"x": _COORD, "y": _COORD}, {}),
-    "swipe": ({"x1": _COORD, "y1": _COORD, "x2": _COORD, "y2": _COORD},
-              {"duration_ms": _DURATION}),
-    "long-press": ({"x": _COORD, "y": _COORD}, {"duration_ms": _DURATION}),
-    "text": ({}, {}),
-    # The Mobile Controller's system actions (the runner's MOBILE: steps); the
-    # controller does them per platform and refuses back/recents on iOS.
-    "home": ({}, {}),
-    "back": ({}, {}),
-    "recents": ({}, {}),
-    "swipe-back": ({}, {}),
-}
-
-
-def validate_device_action(data):
-    """The controller payload for a remote-control request, or raise
-    ValueError with a message for the page. Only allowlisted actions and
-    their known keys pass; ints are bounded, text is capped; every other
-    key in `data` is dropped."""
-    if not isinstance(data, dict):
-        raise ValueError("send a JSON object")
-    action = data.get("action")
-    if not isinstance(action, str) or action not in DEVICE_ACTION_INT_KEYS:
-        raise ValueError("action must be one of " + ", ".join(DEVICE_ACTION_INT_KEYS))
-    required, optional = DEVICE_ACTION_INT_KEYS[action]
-    payload: dict = {"action": action}
-    for key, (low, high) in [*((k, r) for k, r in required.items()),
-                             *((k, r) for k, r in optional.items() if data.get(k) is not None)]:
-        value = data.get(key)
-        # bool is an int subclass; a float like 10.0 is not an int either.
-        if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
-            raise ValueError(f"{key} must be an integer from {low} to {high}")
-        payload[key] = value
-    if action == "text":
-        text = data.get("text")
-        if not isinstance(text, str) or not text:
-            raise ValueError("text must be a non-empty string")
-        if len(text) > DEVICE_ACTION_MAX_TEXT:
-            raise ValueError(f"text is longer than {DEVICE_ACTION_MAX_TEXT} characters")
-        payload["text"] = text
-    return payload
 
 
 def fetch_device_screen(device_id):
@@ -1724,20 +1695,6 @@ def with_device_requirements(data):
 MT_TESTS_DIR = Path(__file__).parent / "mt-tests"
 RUN_ON_DEVICE_SCRIPT = MT_TESTS_DIR / "scripts" / "run_on_device.py"
 UPLOADS_DIR = TEST_DIR / ".uploads"  # staging area, inside the already-gitignored Run/
-MAX_APK_BYTES = 500 * 1024 * 1024
-MAX_TXT_BYTES = 2 * 1024 * 1024
-# SNAPSHOT baselines uploaded with a case: snapshots/<platform>/<W>x<H>@<scale>x/<name>.png
-SNAPSHOT_PATH_RE = re.compile(
-    r"^snapshots/(android|ios)/\d{2,5}x\d{2,5}@\d+(\.\d+)?x/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\.png$")
-MAX_SNAPSHOT_BYTES = 8 * 1024 * 1024
-MAX_BUILD_LOG_BYTES = 2 * 1024 * 1024
-MAX_SNAPSHOT_FILES = 1000
-CASE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")
-# Payload files a case's tests reference with `@file:<rel>` (sent as `payloads`
-# parts, staged next to the tests): each path segment is a safe name.
-PAYLOAD_SEGMENT_RE = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}$")
-MAX_PAYLOAD_BYTES = 4096
-MAX_PAYLOAD_FILES_PER_CASE = 32
 RUN_ID_PATTERN = re.compile(r"^run_\d+$")
 RUN_EXIT_CODE_FILE = "exit_code"
 _RUN_LAUNCH_LOCK = threading.Lock()
@@ -1798,6 +1755,33 @@ def save_config(data):
     sec.write_private_json(CONFIG_FILE, data)
 
 
+# Run/config.json keys that only their own route may write: each holds a
+# token or decides where one is sent, and those routes validate the value
+# (/health, GET /devices, GET /config with the token), gate renames to
+# admins and refuse edits in managed mode. POST /api/config refuses them.
+CONFIG_ROUTE_OWNED_KEYS = {
+    "visual_api_key": "/api/config/visual-model",
+    "visual_plugin_url": "/api/config/plugins",
+    "visual_plugin": "/api/config/plugins",
+    "plugins": "/api/config/plugins",
+    "controller_url": "/api/config/controller",
+}
+
+
+def public_config(config):
+    """Run/config.json as GET/POST /api/config show it: without the AI
+    pairing token copy (visual_api_key) or any token left in a plugin
+    entry. Tokens are never returned (SECURITY.md, "Secret files")."""
+    out = dict(config)
+    out.pop("visual_api_key", None)
+    plugins = out.get("plugins")
+    if isinstance(plugins, dict):
+        out["plugins"] = {name: ({k: v for k, v in entry.items() if k != "token"}
+                                 if isinstance(entry, dict) else entry)
+                          for name, entry in plugins.items()}
+    return out
+
+
 def detect_file_type(filepath):
     ext = filepath.suffix.lower()
     if ext in (".mp4",):
@@ -1820,206 +1804,6 @@ def detect_file_type(filepath):
     except Exception:
         pass
     return "other"
-
-
-def parse_multipart_form(handler, max_body_bytes=None):
-    """Hand-rolled multipart/form-data parser (stdlib only).
-
-    Returns (fields, files):
-      fields: {name: str}                                   -- plain form fields
-      files:  {name: [{"filename": str, "content": bytes}]} -- file parts,
-              grouped by field name (an <input multiple> produces several
-              parts sharing the same name).
-    """
-    ctype = handler.headers.get("Content-Type", "")
-    if not ctype.startswith("multipart/form-data"):
-        raise ValueError("Expected multipart/form-data request")
-
-    boundary = None
-    for chunk in ctype.split(";"):
-        chunk = chunk.strip()
-        if chunk.startswith("boundary="):
-            boundary = chunk[len("boundary="):].strip('"')
-    if not boundary:
-        raise ValueError("Missing multipart boundary")
-
-    if max_body_bytes is None:
-        max_body_bytes = sec.max_upload_bytes()
-    try:
-        length = sec.body_length(handler.headers, max_body_bytes)
-    except sec.BodyError as e:
-        raise ValueError(e.message) from None
-    if length <= 0:
-        raise ValueError("Empty request body")
-
-    body = handler.rfile.read(length)
-    delimiter = b"--" + boundary.encode()
-
-    fields, files = {}, {}
-    for part in body.split(delimiter):
-        if part in (b"", b"--\r\n", b"--"):
-            continue
-        part = part[2:] if part[:2] == b"\r\n" else part  # strip leading CRLF after delimiter
-        header_blob, sep, content = part.partition(b"\r\n\r\n")
-        if not sep:
-            continue  # not a real part (e.g. trailing "--")
-        if content.endswith(b"\r\n"):
-            content = content[:-2]
-
-        headers = {}
-        for line in header_blob.split(b"\r\n"):
-            if b":" in line:
-                k, _, v = line.partition(b":")
-                headers[k.strip().lower().decode()] = v.strip().decode()
-
-        disp = headers.get("content-disposition", "")
-        name_m = re.search(r'name="([^"]*)"', disp)
-        file_m = re.search(r'filename="([^"]*)"', disp)
-        if not name_m:
-            continue
-        field = name_m.group(1)
-
-        if file_m and file_m.group(1):
-            files.setdefault(field, []).append({
-                "filename": os.path.basename(file_m.group(1)),  # strip any client-sent path
-                "path": file_m.group(1),  # as sent; only for parts that validate it (snapshots, payloads)
-                "content": content,
-            })
-        else:
-            fields[field] = content.decode("utf-8", errors="replace")
-
-    return fields, files
-
-
-def _payload_rel_error(rel):
-    """Why `rel` is not an acceptable payload path inside a case, or None.
-    It must be relative, posix, normalized, made of safe names, and not a
-    `.txt` at the case root (the runner would run that as a test)."""
-    if not rel or "\\" in rel or rel.startswith("/"):
-        return "must be a relative posix path"
-    segments = rel.split("/")
-    for seg in segments:
-        if seg in ("", ".", ".."):
-            return "must be normalized (no empty, '.' or '..' segments)"
-        if not PAYLOAD_SEGMENT_RE.match(seg):
-            return ("may only use letters, digits, _ . - in each path segment "
-                    "(not starting with '.')")
-    if len(segments) == 1 and seg.lower().endswith(".txt"):
-        return "is a .txt at the case root, which would run as a test"
-    return None
-
-
-def _plan_payloads(payload_parts, multi, cases, staged_paths):
-    """Check the `payloads` parts of an upload; return ([(rel_path, bytes)], None)
-    or (None, error). In a multi-case upload each part's path is
-    `<case>/<rel>` for an uploaded case, in a single-case upload `<rel>`."""
-    files, per_case = [], {}
-    taken = set(staged_paths)
-    dirs = {"/".join(p.split("/")[:i]) for p in taken for i in range(1, p.count("/") + 1)}
-    for f in payload_parts:
-        sent = f.get("path") or ""
-        if multi:
-            case, sep, rel = sent.partition("/")
-            if not sep or case not in cases:
-                return None, f"Payload {sent!r} must be <case>/<path> for an uploaded case"
-        else:
-            case, rel = "", sent
-        problem = _payload_rel_error(rel)
-        if problem:
-            return None, f"Payload {sent!r} {problem}"
-        if len(f["content"]) > MAX_PAYLOAD_BYTES:
-            return None, f"Payload {sent!r} is larger than {MAX_PAYLOAD_BYTES} bytes"
-        if not f["content"]:
-            return None, f"Payload {sent!r} is empty (boards stage 1-{MAX_PAYLOAD_BYTES} bytes)"
-        dest = f"{case}/{rel}" if multi else rel
-        parents = {"/".join(dest.split("/")[:i]) for i in range(1, dest.count("/") + 1)}
-        if dest in taken or dest in dirs or parents & taken:
-            return None, f"Payload {sent!r} collides with another uploaded file"
-        per_case[case] = per_case.get(case, 0) + 1
-        if per_case[case] > MAX_PAYLOAD_FILES_PER_CASE:
-            where = f"case {case}" if multi else "the case"
-            return None, f"At most {MAX_PAYLOAD_FILES_PER_CASE} payload files per case ({where})"
-        taken.add(dest)
-        dirs |= parents
-        files.append((dest, f["content"]))
-    return files, None
-
-
-def plan_test_upload(txt_parts, snapshot_parts, payload_parts=()):
-    """Check the test files of a /api/run-test upload and decide where each
-    one is staged (relative to the run's tests dir).
-
-    Two layouts:
-    - single case: flat ``INSTRUCTION.txt`` + test ``.txt`` files, snapshots
-      as ``snapshots/<platform>/<W>x<H>@<scale>x/<name>.png``;
-    - multi-case (one run for every case of a CI build): every test file is
-      sent as ``<case>/<file>.txt`` and every snapshot as
-      ``<case>/snapshots/...``; each case needs its own INSTRUCTION.txt and at
-      least one test.
-
-    `payload_parts` are the files the tests reference with `@file:<rel>`:
-    sent as ``<rel>`` (single case) or ``<case>/<rel>`` (multi-case) and
-    staged at that path next to the case's tests (see _plan_payloads).
-
-    Returns ({"cases": [names] or [], "files": [(rel_path, bytes)]}, None) or
-    (None, error).
-    """
-    for f in txt_parts:
-        if len(f["content"]) > MAX_TXT_BYTES:
-            return None, f"{f['filename']} exceeds size limit"
-    if len(snapshot_parts) > MAX_SNAPSHOT_FILES:
-        return None, f"At most {MAX_SNAPSHOT_FILES} snapshot baselines per run"
-    for f in snapshot_parts:
-        if not (0 < len(f["content"]) <= MAX_SNAPSHOT_BYTES) or not f["content"].startswith(b"\x89PNG"):
-            return None, f"Snapshot {f['path']} is not a PNG within the size limit"
-
-    multi = any("/" in (f.get("path") or "") for f in txt_parts)
-    files = []
-    if not multi:
-        names = [f["filename"] for f in txt_parts]
-        if names.count("INSTRUCTION.txt") != 1:
-            return None, "Exactly one INSTRUCTION.txt file is required"
-        if len(names) < 2:
-            return None, "At least one test .txt file (besides INSTRUCTION.txt) is required"
-        for f in snapshot_parts:
-            if not SNAPSHOT_PATH_RE.match(f["path"]):
-                return None, (f"Snapshot {f['path']!r} must be "
-                              f"snapshots/<android|ios>/<W>x<H>@<scale>x/<name>.png")
-        files += [(f["filename"], f["content"]) for f in txt_parts]
-        files += [(f["path"], f["content"]) for f in snapshot_parts]
-        payloads, error = _plan_payloads(payload_parts, False, [], [p for p, _ in files])
-        if error:
-            return None, error
-        return {"cases": [], "files": files + payloads}, None
-
-    by_case = {}
-    for f in txt_parts:
-        path = f.get("path") or ""
-        if path == "SETUP.txt" and f["filename"] == "SETUP.txt":
-            # Older submit.py versions upload mt-tests/SETUP.txt; it is no
-            # longer used (cases run in case_order order), so drop it.
-            continue
-        case, sep, name = path.partition("/")
-        if not sep or not CASE_NAME_RE.match(case) or name != f["filename"] or "/" in name:
-            return None, f"Test file {f.get('path')!r} must be <case>/<file>.txt in a multi-case upload"
-        by_case.setdefault(case, []).append(f)
-    for case, parts in sorted(by_case.items(), key=lambda kv: case_order.case_sort_key(kv[0])):
-        names = [p["filename"] for p in parts]
-        if names.count("INSTRUCTION.txt") != 1:
-            return None, f"Case {case}: exactly one INSTRUCTION.txt file is required"
-        if len(names) < 2:
-            return None, f"Case {case}: at least one test .txt file (besides INSTRUCTION.txt) is required"
-        files += [(f"{case}/{p['filename']}", p["content"]) for p in parts]
-    for f in snapshot_parts:
-        case, sep, rest = (f.get("path") or "").partition("/")
-        if not sep or case not in by_case or not SNAPSHOT_PATH_RE.match(rest):
-            return None, (f"Snapshot {f['path']!r} must be "
-                          f"<case>/snapshots/<android|ios>/<W>x<H>@<scale>x/<name>.png for an uploaded case")
-        files.append((f"{case}/{rest}", f["content"]))
-    payloads, error = _plan_payloads(payload_parts, True, by_case, [p for p, _ in files])
-    if error:
-        return None, error
-    return {"cases": case_order.sort_cases(by_case), "files": files + payloads}, None
 
 
 def _setup_log_url(run, run_dir, log, device_id=None):
@@ -2397,24 +2181,21 @@ def get_runs(sort="newest", project=""):
         all_dirs.sort(key=lambda x: x[0], reverse=True)
 
     # Determine running status and final status per run
-    def _get_status(name):
+    def _get_status(name, running, counts):
         """Return status badge text: Running, Fail, Pass, or Error."""
         # If currently running
-        if _is_running(name):
+        if running:
             return "Running"
         # Check metadata for final result
         meta = get_run_metadata(name)
         if meta:
             if meta.get("status") == "interrupted":
                 return "Error"
-            failed = meta.get("failed", 0)
-            passed = meta.get("passed", 0)
-            total = meta.get("total", 0)
-            if failed > 0:
+            if counts["failed"] > 0:
                 return "Fail"
-            if meta.get("record_snapshots") and (passed > 0 or total > 0):
+            if meta.get("record_snapshots") and (counts["passed"] > 0 or counts["reported_total"] > 0):
                 return "Recording"
-            if passed > 0 or total > 0:
+            if counts["passed"] > 0 or counts["reported_total"] > 0:
                 return "Pass"
         return "Error"
 
@@ -2433,11 +2214,18 @@ def get_runs(sort="newest", project=""):
                 return 0
 
         passed, failed = _int("passed"), _int("failed")
-        return {"passed": passed, "failed": failed, "total": max(_int("total"), passed + failed)}
+        return {"passed": passed, "failed": failed, "total": max(_int("total"), passed + failed),
+                "reported_total": _int("total")}
 
-    return [{"name": name, "date": date_str, "branch": branch, "repo": repo, **commit,
-             "is_running": _is_running(name), "status": _get_status(name), **_get_counts(name)}
-            for name, ts, date_str, branch, repo, commit in all_dirs]
+    out = []
+    for name, ts, date_str, branch, repo, commit in all_dirs:
+        running = _is_running(name)
+        counts = _get_counts(name)
+        status = _get_status(name, running, counts)
+        counts.pop("reported_total")
+        out.append({"name": name, "date": date_str, "branch": branch, "repo": repo, **commit,
+                    "is_running": running, "status": status, **counts})
+    return out
 
 
 def delete_runs(names):
@@ -2523,13 +2311,19 @@ def get_dashboard_data(period="days", range_=None, project=""):
         if run_date < cutoff and status != 'running':
             continue
 
+        def _count(key):
+            try:
+                return max(int(meta.get(key) or 0), 0)
+            except (TypeError, ValueError):
+                return 0
+
         all_runs.append({
             'name': name,
             'ts': int(m.group(1)),
             'status': status,
-            'passed': meta.get('passed', 0),
-            'failed': meta.get('failed', 0),
-            'total': meta.get('total', 0),
+            'passed': _count('passed'),
+            'failed': _count('failed'),
+            'total': _count('total'),
             'is_running': status == 'running',
             'date': run_date,
         })
@@ -2864,15 +2658,19 @@ def get_run_files(run, device_id=None):
 
 
 def get_run_metadata(run, device_id=None):
-    """Get run metadata from run_metadata.json."""
+    """Get run metadata from run_metadata.json: a dict, or None when the run
+    has none or it can't be read as a JSON object (e.g. a damaged file), so
+    one bad run never breaks the run list or the dashboards."""
     run_dir = get_device_run_dir(run, device_id)
     if not run_dir:
         return None
     meta_file = run_dir / "run_metadata.json"
-    if meta_file.exists():
+    try:
         with open(meta_file) as f:
-            return json.load(f)
-    return None
+            meta = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return meta if isinstance(meta, dict) else None
 
 
 def get_run_stream_device(run, device_id=None):
@@ -3335,38 +3133,8 @@ def parse_summary_stats(summary):
     return passed, failed, total
 
 
-# ─── Login, sessions and tokens (viewer_auth.py holds the stores) ───
-# Login is always required. Open without a session: the login page and the
-# fonts it uses, /health, /api/auth/status, POST /api/login, /api/logout,
-# /api/theme, and GET /ci/submit.py (the upload script build plugins fetch;
-# it is this repo's own source). The CI endpoints also take the CI token, and
-# the runner posts press events with its own per-start token.
-PUBLIC_GET = {"/health", "/login", "/api/auth/status", "/api/theme", "/ci/submit.py"}
 # An old /<page>.html URL (one path segment); _redirect_html_page 301s it.
 HTML_PAGE_RE = re.compile(r"^/([A-Za-z0-9_-]+)\.html$")
-PUBLIC_POST = {"/api/login", "/api/logout", "/api/theme"}
-# Not pages: an unauthenticated request gets 401 JSON instead of a redirect.
-API_PREFIXES = ("/api/", "/static/", "/stream/", "/convert-video/")
-
-
-def _session_cookie(name, token):
-    return (f"{name}={token}; Path=/; Max-Age={auth.COOKIE_AGE}; "
-            "HttpOnly; SameSite=Strict")
-
-
-def _expired_cookie(name):
-    return f"{name}=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict"
-
-
-def _is_result_route(path):
-    return path.startswith("/api/runs/") and path.endswith("/result")
-
-
-def _is_test_runs_route(method, path):
-    """The routes the API token opens: start a test run, read its state."""
-    if method == "POST":
-        return path == run_requests.ROUTE
-    return method in ("GET", "HEAD") and path.startswith(run_requests.ROUTE + "/")
 
 
 def build_upload_allowed(build):
@@ -3398,224 +3166,9 @@ def import_service_tokens(env=None):
 
 
 @sec.harden_handler
-class TestViewerHandler(SimpleHTTPRequestHandler):
+class TestViewerHandler(AuthRoutesMixin, SimpleHTTPRequestHandler):
 
-    # ─── Auth gate ───
-    auth_user = None    # {"username", "role", "default_password"} of the session
-    auth_via = None     # "session", "ci_token", "api_token", "runner", "build_request", None
-
-    def _cookie_name(self):
-        """This instance's session cookie name (mt_auth_<port>)."""
-        return auth.cookie_name(self.server.server_address[1])
-
-    def _session_token(self):
-        """The session cookie's value, or "". The per-port cookie wins; the
-        old shared mt_auth cookie is the fallback (it is checked against this
-        instance's own sessions like any token, and /api/auth/status then
-        moves it to the per-port name)."""
-        cookies = {}
-        for cookie in (self.headers.get("Cookie") or "").split(";"):
-            name, _, value = cookie.strip().partition("=")
-            cookies.setdefault(name, value)
-        return cookies.get(self._cookie_name()) or cookies.get(auth.LEGACY_COOKIE_NAME, "")
-
-    def _origin_ok(self, required):
-        """CSRF check: the Origin (else Referer) host must equal Host. With
-        neither header, the answer is `not required`."""
-        host = (self.headers.get("Host") or "").strip().lower()
-        for header in ("Origin", "Referer"):
-            value = self.headers.get(header)
-            if value is not None:
-                return bool(host) and urlparse(value.strip()).netloc.lower() == host
-        return not required
-
-    def _authorize(self, method):
-        """Decide whether this request may go on; if not, answer it (302 to
-        /login for pages, 401 for APIs, 403 for a cross-site write) and
-        return False. Sets self.auth_user / self.auth_via."""
-        path = urlparse(self.path).path.rstrip("/") or "/"
-        self.auth_user = auth.session_user(self._session_token())
-        self.auth_via = "session" if self.auth_user else None
-        writes = method not in ("GET", "HEAD", "OPTIONS")
-        public = (path in PUBLIC_POST) if writes else \
-            (path in PUBLIC_GET or path == "/fonts" or path.startswith("/fonts/"))
-        if public:
-            if writes and not self._origin_ok(required=False):
-                self.send_json_status(403, {"error": "cross-site request refused"})
-                return False
-            return True
-        if method == "POST" and path == "/api/press-event" and self.headers.get(auth.RUNNER_HEADER):
-            if auth.runner_token_valid(self.headers.get(auth.RUNNER_HEADER)):
-                self.auth_via = "runner"
-                return True
-            self.send_json_status(401, {"error": "invalid runner token"})
-            return False
-        ci_route = (method == "GET" and _is_result_route(path)) or \
-            (method == "POST" and path == "/api/run-test")
-        if ci_route and self.headers.get("Authorization"):
-            if auth.ci_token_valid(self.headers.get("Authorization")):
-                self.auth_via = "ci_token"
-                return True
-            self.send_json_status(401, {"error": "invalid CI token"})
-            return False
-        if _is_test_runs_route(method, path) and self.headers.get("Authorization"):
-            if auth.api_token_valid(self.headers.get("Authorization")):
-                self.auth_via = "api_token"
-                return True
-            self.send_json_status(401, {"error": "invalid API token", "code": "unauthorized"})
-            return False
-        if self.auth_user:
-            if writes and not self._origin_ok(required=True):
-                self.send_json_status(403, {"error": "cross-site request refused "
-                                                     "(Origin/Referer must match the Host)"})
-                return False
-            return True
-        if method == "POST" and path == "/api/run-test":
-            # handle_run_test accepts it only for a build still waiting for
-            # its upload (see build_upload_allowed).
-            self.auth_via = "build_request"
-            return True
-        if method in ("GET", "HEAD") and not path.startswith(API_PREFIXES) and path != "/devices":
-            target = self.path if path != "/" else ""
-            self.send_response(302)
-            self.send_header("Location", "/login" + ("?next=" + quote(target, safe="") if target else ""))
-            self.end_headers()
-            return False
-        self.send_json_status(401, {"error": "Authentication required", "login": "/login"})
-        return False
-
-    def _admin_required(self):
-        if (self.auth_user or {}).get("role") == "admin":
-            return True
-        self.send_json_status(403, {"error": "Only an admin can do this"})
-        return False
-
-    def _send_json_with_cookie(self, cookie_value, data, status=200):
-        """JSON plus Set-Cookie header(s) (written before the body).
-        `cookie_value` is one Set-Cookie value or a list of them."""
-        payload = json.dumps(data).encode()
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(payload)))
-        for value in ([cookie_value] if isinstance(cookie_value, str) else cookie_value):
-            self.send_header("Set-Cookie", value)
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(payload)
-
-    def send_text_status(self, status, text):
-        body = text.encode()
-        self.send_response(status)
-        self.send_header("Content-Type", "text/plain; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def handle_login(self):
-        """POST /api/login {username, password} -> session cookie. Per-IP
-        throttle: after 5 failures each further one doubles the wait (429)."""
-        ip = self.client_address[0]
-        wait = auth.THROTTLE.wait_left(ip)
-        if wait > 0:
-            self.send_response(429)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Retry-After", str(int(wait) + 1))
-            self.end_headers()
-            self.wfile.write(json.dumps({"error": f"Too many failed sign-ins; try again in "
-                                                  f"{int(wait) + 1} s"}).encode())
-            return
-        data = self._read_json_body()
-        if data is None:
-            return
-        token = auth.login(str(data.get("username") or ""), str(data.get("password") or ""))
-        if not token:
-            auth.THROTTLE.failed(ip)
-            self.send_json_status(401, {"error": "Invalid username or password"})
-            return
-        auth.THROTTLE.succeeded(ip)
-        self._send_json_with_cookie(_session_cookie(self._cookie_name(), token), {"success": True})
-
-    def handle_logout(self):
-        """End this browser's session (others stay signed in) and clear its cookie."""
-        auth.logout(self._session_token())
-        self._send_json_with_cookie(
-            [_expired_cookie(self._cookie_name()), _expired_cookie(auth.LEGACY_COOKIE_NAME)],
-            {"success": True})
-
-    def handle_change_password(self):
-        """POST /api/account/password {current_password, new_password}: any
-        signed-in user, own account. Ends that user's other sessions; the
-        browser that saved gets a fresh cookie."""
-        data = self._read_json_body()
-        if data is None:
-            return
-        try:
-            token = auth.change_password(self.auth_user["username"],
-                                         str(data.get("current_password") or ""),
-                                         data.get("new_password"))
-        except auth.AuthError as e:
-            self.send_json_status(e.status, {"error": e.message})
-            return
-        self._send_json_with_cookie(_session_cookie(self._cookie_name(), token), {"success": True})
-
-    def handle_users(self):
-        """POST /api/users (admin), ONE action per request:
-        {"create": {username, password, role?}}, {"reset_password": {username,
-        password}}, {"delete": username}, {"set_role": {username, role}}."""
-        data = self._read_json_body()
-        if data is None:
-            return
-        if len(data) != 1:
-            self.send_json_status(400, {"error": "send exactly one of create, reset_password, "
-                                                 "delete, set_role"})
-            return
-        (action, arg), = data.items()
-        try:
-            if action == "create" and isinstance(arg, dict):
-                auth.create_user(arg.get("username"), arg.get("password"), arg.get("role") or "user")
-            elif action == "reset_password" and isinstance(arg, dict):
-                auth.reset_password(str(arg.get("username") or ""), arg.get("password"))
-            elif action == "delete" and isinstance(arg, str):
-                auth.delete_user(arg, self.auth_user["username"])
-            elif action == "set_role" and isinstance(arg, dict):
-                auth.set_role(str(arg.get("username") or ""), arg.get("role"))
-            else:
-                self.send_json_status(400, {"error": f"unknown or malformed action {action!r}"})
-                return
-        except auth.AuthError as e:
-            self.send_json_status(e.status, {"error": e.message})
-            return
-        self.send_json({"ok": True, "users": auth.list_users()})
-
-    def handle_ci_token(self):
-        """POST /api/config/ci-token (admin): {"generate": true} -> the new
-        token, shown this once; {"remove": true}."""
-        data = self._read_json_body()
-        if data is None:
-            return
-        if data.get("generate") is True:
-            token = auth.generate_ci_token()
-            self.send_json({"token": token, **auth.ci_token_info()})
-        elif data.get("remove") is True:
-            auth.remove_ci_token()
-            self.send_json(auth.ci_token_info())
-        else:
-            self.send_json_status(400, {"error": 'send {"generate": true} or {"remove": true}'})
-
-    def handle_api_token(self):
-        """POST /api/config/api-token (admin): {"generate": true} -> the new
-        token, shown this once; {"remove": true}."""
-        data = self._read_json_body()
-        if data is None:
-            return
-        if data.get("generate") is True:
-            token = auth.generate_api_token()
-            self.send_json({"token": token, **auth.api_token_info()})
-        elif data.get("remove") is True:
-            auth.remove_api_token()
-            self.send_json(auth.api_token_info())
-        else:
-            self.send_json_status(400, {"error": 'send {"generate": true} or {"remove": true}'})
+    # The auth gate (_authorize) and the account routes come from AuthRoutesMixin.
 
     def service_tokens_view(self):
         """GET /api/config/service-tokens: {configured, last4, saved_at} per
@@ -4019,7 +3572,7 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
 
         # Config endpoint
         elif path == "/api/config":
-            self.send_json(load_config())
+            self.send_json(public_config(load_config()))
 
         # Dashboard endpoint
         elif path == "/api/dashboard":
@@ -4405,17 +3958,27 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
         cache_file = cache_dir / f"{cache_key}.webm"
 
         if not cache_file.exists() or os.path.getsize(cache_file) < 1000:
-            # Full conversion to WebM
+            # Full conversion to WebM, into a temp file renamed in only once
+            # ffmpeg succeeded: a failed, timed-out or concurrent conversion
+            # never leaves a partial file that later requests would serve.
+            part_file = cache_dir / f"{cache_key}.{uuid.uuid4().hex[:8]}.part"
             # argv list, no shell; video_path is an absolute path under Run/.
-            proc = subprocess.run(  # nosec B603,B607
-                ['ffmpeg', '-nostdin', '-y', '-i', str(video_path),
-                 '-c:v', 'libvpx-vp9', '-b:v', '150k', '-minrate', '50k', '-maxrate', '250k',
-                 '-pix_fmt', 'yuv420p', '-c:a', 'libopus',
-                 '-f', 'webm', str(cache_file)],
-                capture_output=True, text=True, timeout=300
-            )
-            if proc.returncode != 0:
-                print(f"CONVERT ERROR: {proc.stderr[:200]}", file=sys.stderr, flush=True)
+            try:
+                proc = subprocess.run(  # nosec B603,B607
+                    ['ffmpeg', '-nostdin', '-y', '-i', str(video_path),
+                     '-c:v', 'libvpx-vp9', '-b:v', '150k', '-minrate', '50k', '-maxrate', '250k',
+                     '-pix_fmt', 'yuv420p', '-c:a', 'libopus',
+                     '-f', 'webm', str(part_file)],
+                    capture_output=True, text=True, timeout=300
+                )
+                error = proc.stderr[:200] if proc.returncode != 0 else None
+            except (OSError, subprocess.TimeoutExpired) as e:
+                error = str(e)[:200]
+            if error is None:
+                os.replace(part_file, cache_file)
+            else:
+                part_file.unlink(missing_ok=True)
+                print(f"CONVERT ERROR: {error}", file=sys.stderr, flush=True)
                 self.send_error(500)
                 return
 
@@ -4439,13 +4002,21 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
         return load_device_names()
 
     def save_device_names_from_request(self):
-        """Handle POST to /api/config/devices — body: {device id: name}."""
+        """Handle POST to /api/config/devices — body: {device id: name}, every
+        name a string (DEVICE_NAME_MAX characters at most)."""
         body = self._body()
         try:
             data = json.loads(body)
             if not isinstance(data, dict):
                 self.send_json_status(400, {"error": "Expected a JSON object"})
                 return
+            for key, name in data.items():
+                if not key or len(key) > 128 or not isinstance(name, str) \
+                        or len(name) > DEVICE_NAME_MAX:
+                    self.send_json_status(400, {"error": f"the name of {key[:64]!r} must be a "
+                                                         f"string of at most {DEVICE_NAME_MAX} "
+                                                         "characters"})
+                    return
             save_device_names(data)
             self.send_json(data)
         except Exception:
@@ -4575,8 +4146,9 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
         elif parsed.path == "/api/config/service-tokens":
             if self._admin_required():
                 self.handle_service_tokens()
-        # /api/config merges any key into Run/config.json, including the
-        # visual model endpoint.
+        # /api/config merges keys into Run/config.json, except the ones a
+        # dedicated route owns (CONFIG_ROUTE_OWNED_KEYS: tokens and the
+        # addresses tokens are sent to).
         elif parsed.path == "/api/config":
             self.update_config()
         elif parsed.path == "/api/config/devices":
@@ -5357,6 +4929,12 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
             if "theme" in data and data["theme"] not in THEMES:
                 self.send_json_status(400, {"error": "unknown theme"})
                 return
+            owned = sorted(k for k in data if k in CONFIG_ROUTE_OWNED_KEYS)
+            if owned:
+                self.send_json_status(400, {"error": f"{owned[0]} is saved through "
+                                                     f"{CONFIG_ROUTE_OWNED_KEYS[owned[0]]}, "
+                                                     "not /api/config"})
+                return
             # Settings -> Test Variables: `test_variables` is the one key with
             # a shape to check, so a mistyped save is rejected with a message
             # the settings page can show instead of poisoning every later run.
@@ -5398,7 +4976,7 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
                             merged.pop(repo, None)
                     config["project_variables"] = merged
                 save_config(config)
-            self.send_json(config)
+            self.send_json(public_config(config))
         except Exception:
             self.send_error(400)
 
@@ -6420,892 +5998,13 @@ class TestViewerHandler(SimpleHTTPRequestHandler):
             "details": details,
         }
 
-    # ─── Shared CSS & JS template string for all pages ───
 
-# ─── Colour themes (Settings → Configuration → Appearance) ───
-# "dark" and "light" are the MonkeyTester palettes in SHARED_CSS. The others
-# are common editor themes mapped onto the same tokens: each keeps its own
-# accent and status colours, but any colour that missed WCAG 4.5:1 on the
-# theme's backgrounds had only its lightness moved until it passed, and every
-# accent stays clearly apart from PASS/FAIL (ThemeRegistryTests). "pair" is
-# the opposite-mode theme of the same family (the login page's toggle).
-THEMES = {
-    "dark": {"label": "MonkeyTester Dark", "mode": "dark", "pair": "light"},
-    "light": {"label": "MonkeyTester Light", "mode": "light", "pair": "dark"},
-    "catppuccin-latte": {"label": "Catppuccin Latte", "mode": "light", "pair": "catppuccin-mocha", "vars": {
-        "--bg": "#eff1f5", "--surface": "#e6e9ef", "--card": "#dce0e8", "--card-hover": "#ccd0da",
-        "--text": "#4c4f69", "--text-muted": "#5e6175", "--accent": "#7f31e1", "--accent-dim": "#d5c3f3",
-        "--acid": "#8839ef", "--on-acid": "#eff1f5", "--border": "#bcc0cc", "--border-strong": "#4c4f69",
-        "--shadow": "#4c4f69", "--grid": "rgba(76,79,105,0.045)", "--pass": "#1e7105", "--fail": "#c50032",
-        "--running": "#1357dd", "--warn": "#8f5300", "--pass-bg": "rgba(30,113,5,0.12)", "--fail-bg": "rgba(197,0,50,0.1)",
-        "--skip": "#5e6175", "--skip-bg": "rgba(94,97,117,0.15)", "--on-status": "#ffffff", "--pop": "#8839ef",
-        "--brand-2": "#c50032",
-    }},
-    "catppuccin-frappe": {"label": "Catppuccin Frappé", "mode": "dark", "pair": "catppuccin-latte", "vars": {
-        "--bg": "#303446", "--surface": "#292c3c", "--card": "#414559", "--card-hover": "#51576d",
-        "--text": "#c6d0f5", "--text-muted": "#adb5d5", "--accent": "#d0a5ec", "--accent-dim": "#524b69",
-        "--acid": "#ca9ee6", "--on-acid": "#303446", "--border": "#51576d", "--border-strong": "#c6d0f5",
-        "--shadow": "#c6d0f5", "--grid": "rgba(198,208,245,0.035)", "--pass": "#a6d189", "--fail": "#fb9b9c",
-        "--running": "#98b5f8", "--warn": "#e5c890", "--pass-bg": "rgba(166,209,137,0.15)", "--fail-bg": "rgba(251,155,156,0.15)",
-        "--skip": "#adb5d5", "--skip-bg": "rgba(173,181,213,0.15)", "--on-status": "#303446", "--pop": "#ca9ee6",
-        "--brand-2": "#fb9b9c",
-    }},
-    "catppuccin-macchiato": {"label": "Catppuccin Macchiato", "mode": "dark", "pair": "catppuccin-latte", "vars": {
-        "--bg": "#24273a", "--surface": "#1e2030", "--card": "#363a4f", "--card-hover": "#494d64",
-        "--text": "#cad3f5", "--text-muted": "#a5adcb", "--accent": "#c6a0f6", "--accent-dim": "#484263",
-        "--acid": "#c6a0f6", "--on-acid": "#24273a", "--border": "#494d64", "--border-strong": "#cad3f5",
-        "--shadow": "#cad3f5", "--grid": "rgba(202,211,245,0.035)", "--pass": "#a6da95", "--fail": "#ee8998",
-        "--running": "#8aadf4", "--warn": "#eed49f", "--pass-bg": "rgba(166,218,149,0.15)", "--fail-bg": "rgba(238,137,152,0.15)",
-        "--skip": "#a5adcb", "--skip-bg": "rgba(165,173,203,0.15)", "--on-status": "#24273a", "--pop": "#c6a0f6",
-        "--brand-2": "#ee8998",
-    }},
-    "catppuccin-mocha": {"label": "Catppuccin Mocha", "mode": "dark", "pair": "catppuccin-latte", "vars": {
-        "--bg": "#1e1e2e", "--surface": "#181825", "--card": "#313244", "--card-hover": "#45475a",
-        "--text": "#cdd6f4", "--text-muted": "#a6adc8", "--accent": "#cba6f7", "--accent-dim": "#443c5a",
-        "--acid": "#cba6f7", "--on-acid": "#1e1e2e", "--border": "#45475a", "--border-strong": "#cdd6f4",
-        "--shadow": "#cdd6f4", "--grid": "rgba(205,214,244,0.035)", "--pass": "#a6e3a1", "--fail": "#f38ba8",
-        "--running": "#89b4fa", "--warn": "#f9e2af", "--pass-bg": "rgba(166,227,161,0.15)", "--fail-bg": "rgba(243,139,168,0.15)",
-        "--skip": "#a6adc8", "--skip-bg": "rgba(166,173,200,0.15)", "--on-status": "#1e1e2e", "--pop": "#cba6f7",
-        "--brand-2": "#f38ba8",
-    }},
-    "dracula": {"label": "Dracula", "mode": "dark", "pair": "light", "vars": {
-        "--bg": "#282a36", "--surface": "#21222c", "--card": "#343746", "--card-hover": "#44475a",
-        "--text": "#f8f8f2", "--text-muted": "#a3acd0", "--accent": "#bd93f9", "--accent-dim": "#494161",
-        "--acid": "#bd93f9", "--on-acid": "#282a36", "--border": "#44475a", "--border-strong": "#f8f8f2",
-        "--shadow": "#f8f8f2", "--grid": "rgba(248,248,242,0.035)", "--pass": "#50fa7b", "--fail": "#ff7a75",
-        "--running": "#8be9fd", "--warn": "#f1fa8c", "--pass-bg": "rgba(80,250,123,0.15)", "--fail-bg": "rgba(255,122,117,0.15)",
-        "--skip": "#a3acd0", "--skip-bg": "rgba(163,172,208,0.15)", "--on-status": "#282a36", "--pop": "#bd93f9",
-        "--brand-2": "#ff7a75",
-    }},
-    "nord": {"label": "Nord", "mode": "dark", "pair": "light", "vars": {
-        "--bg": "#2e3440", "--surface": "#3b4252", "--card": "#3b4252", "--card-hover": "#434c5e",
-        "--text": "#eceff4", "--text-muted": "#d8dee9", "--accent": "#95b4d2", "--accent-dim": "#404c5c",
-        "--acid": "#81a1c1", "--on-acid": "#2e3440", "--border": "#4c566a", "--border-strong": "#eceff4",
-        "--shadow": "#eceff4", "--grid": "rgba(236,239,244,0.035)", "--pass": "#a3be8c", "--fail": "#ee999f",
-        "--running": "#c9a5c2", "--warn": "#ebcb8b", "--pass-bg": "rgba(163,190,140,0.15)", "--fail-bg": "rgba(238,153,159,0.15)",
-        "--skip": "#d8dee9", "--skip-bg": "rgba(216,222,233,0.15)", "--on-status": "#2e3440", "--pop": "#81a1c1",
-        "--brand-2": "#ee999f",
-    }},
-    "gruvbox-dark": {"label": "Gruvbox Dark", "mode": "dark", "pair": "gruvbox-light", "vars": {
-        "--bg": "#282828", "--surface": "#1d2021", "--card": "#3c3836", "--card-hover": "#504945",
-        "--text": "#ebdbb2", "--text-muted": "#b1a28e", "--accent": "#8aab9e", "--accent-dim": "#3c4441",
-        "--acid": "#83a598", "--on-acid": "#282828", "--border": "#504945", "--border-strong": "#ebdbb2",
-        "--shadow": "#ebdbb2", "--grid": "rgba(235,219,178,0.035)", "--pass": "#b8bb26", "--fail": "#ff7d66",
-        "--running": "#da8ea3", "--warn": "#fabd2f", "--pass-bg": "rgba(184,187,38,0.15)", "--fail-bg": "rgba(255,125,102,0.15)",
-        "--skip": "#b1a28e", "--skip-bg": "rgba(177,162,142,0.15)", "--on-status": "#282828", "--pop": "#83a598",
-        "--brand-2": "#ff7d66",
-    }},
-    "gruvbox-light": {"label": "Gruvbox Light", "mode": "light", "pair": "gruvbox-dark", "vars": {
-        "--bg": "#fbf1c7", "--surface": "#f9f5d7", "--card": "#ebdbb2", "--card-hover": "#d5c4a1",
-        "--text": "#3c3836", "--text-muted": "#685d53", "--accent": "#076678", "--accent-dim": "#beceb3",
-        "--acid": "#076678", "--on-acid": "#fbf1c7", "--border": "#d5c4a1", "--border-strong": "#3c3836",
-        "--shadow": "#3c3836", "--grid": "rgba(60,56,54,0.045)", "--pass": "#676200", "--fail": "#9d0006",
-        "--running": "#8f3f71", "--warn": "#885400", "--pass-bg": "rgba(103,98,0,0.12)", "--fail-bg": "rgba(157,0,6,0.1)",
-        "--skip": "#685d53", "--skip-bg": "rgba(104,93,83,0.15)", "--on-status": "#ffffff", "--pop": "#076678",
-        "--brand-2": "#9d0006",
-    }},
-    "solarized-dark": {"label": "Solarized Dark", "mode": "dark", "pair": "solarized-light", "vars": {
-        "--bg": "#002b36", "--surface": "#00212b", "--card": "#073642", "--card-hover": "#0a4252",
-        "--text": "#93a1a1", "--text-muted": "#8c9d9f", "--accent": "#8d94e1", "--accent-dim": "#183a55",
-        "--acid": "#6c71c4", "--on-acid": "#000000", "--border": "#0a4252", "--border-strong": "#93a1a1",
-        "--shadow": "#93a1a1", "--grid": "rgba(147,161,161,0.035)", "--pass": "#90a426", "--fail": "#fe6a5e",
-        "--running": "#4aa1e4", "--warn": "#bf9427", "--pass-bg": "rgba(144,164,38,0.15)", "--fail-bg": "rgba(254,106,94,0.15)",
-        "--skip": "#8c9d9f", "--skip-bg": "rgba(140,157,159,0.15)", "--on-status": "#002b36", "--pop": "#6c71c4",
-        "--brand-2": "#fe6a5e",
-    }},
-    "solarized-light": {"label": "Solarized Light", "mode": "light", "pair": "solarized-dark", "vars": {
-        "--bg": "#fdf6e3", "--surface": "#fffbf0", "--card": "#eee8d5", "--card-hover": "#e4ddc8",
-        "--text": "#546a70", "--text-muted": "#556971", "--accent": "#5c60ac", "--accent-dim": "#d9d5db",
-        "--acid": "#6c71c4", "--on-acid": "#000000", "--border": "#d6cfb8", "--border-strong": "#546a70",
-        "--shadow": "#546a70", "--grid": "rgba(84,106,112,0.045)", "--pass": "#5e6e00", "--fail": "#c62524",
-        "--running": "#086ba8", "--warn": "#856100", "--pass-bg": "rgba(94,110,0,0.12)", "--fail-bg": "rgba(198,37,36,0.1)",
-        "--skip": "#556971", "--skip-bg": "rgba(85,105,113,0.15)", "--on-status": "#ffffff", "--pop": "#6c71c4",
-        "--brand-2": "#c62524",
-    }},
-    "tokyo-night": {"label": "Tokyo Night", "mode": "dark", "pair": "light", "vars": {
-        "--bg": "#1a1b26", "--surface": "#16161e", "--card": "#24283b", "--card-hover": "#292e42",
-        "--text": "#c0caf5", "--text-muted": "#a9b1d6", "--accent": "#bb9af7", "--accent-dim": "#3d3754",
-        "--acid": "#bb9af7", "--on-acid": "#1a1b26", "--border": "#3b4261", "--border-strong": "#c0caf5",
-        "--shadow": "#c0caf5", "--grid": "rgba(192,202,245,0.035)", "--pass": "#9ece6a", "--fail": "#f7768e",
-        "--running": "#7aa2f7", "--warn": "#e0af68", "--pass-bg": "rgba(158,206,106,0.15)", "--fail-bg": "rgba(247,118,142,0.15)",
-        "--skip": "#a9b1d6", "--skip-bg": "rgba(169,177,214,0.15)", "--on-status": "#1a1b26", "--pop": "#bb9af7",
-        "--brand-2": "#f7768e",
-    }},
-    "one-dark": {"label": "One Dark", "mode": "dark", "pair": "light", "vars": {
-        "--bg": "#282c34", "--surface": "#21252b", "--card": "#2c313c", "--card-hover": "#3b4048",
-        "--text": "#abb2bf", "--text-muted": "#9da5b4", "--accent": "#c97ce0", "--accent-dim": "#4b3d59",
-        "--acid": "#c678dd", "--on-acid": "#282c34", "--border": "#3e4451", "--border-strong": "#abb2bf",
-        "--shadow": "#abb2bf", "--grid": "rgba(171,178,191,0.035)", "--pass": "#98c379", "--fail": "#ea7981",
-        "--running": "#61afef", "--warn": "#e5c07b", "--pass-bg": "rgba(152,195,121,0.15)", "--fail-bg": "rgba(234,121,129,0.15)",
-        "--skip": "#9da5b4", "--skip-bg": "rgba(157,165,180,0.15)", "--on-status": "#282c34", "--pop": "#c678dd",
-        "--brand-2": "#ea7981",
-    }},
-    "github-dark": {"label": "GitHub Dark", "mode": "dark", "pair": "github-light", "vars": {
-        "--bg": "#0d1117", "--surface": "#010409", "--card": "#161b22", "--card-hover": "#1c2128",
-        "--text": "#e6edf3", "--text-muted": "#8d96a0", "--accent": "#58a6ff", "--accent-dim": "#1e324a",
-        "--acid": "#58a6ff", "--on-acid": "#0d1117", "--border": "#30363d", "--border-strong": "#e6edf3",
-        "--shadow": "#e6edf3", "--grid": "rgba(230,237,243,0.035)", "--pass": "#3fb950", "--fail": "#f85149",
-        "--running": "#a371f7", "--warn": "#d29922", "--pass-bg": "rgba(63,185,80,0.15)", "--fail-bg": "rgba(248,81,73,0.15)",
-        "--skip": "#8d96a0", "--skip-bg": "rgba(141,150,160,0.15)", "--on-status": "#0d1117", "--pop": "#58a6ff",
-        "--brand-2": "#f85149",
-    }},
-    "github-light": {"label": "GitHub Light", "mode": "light", "pair": "github-dark", "vars": {
-        "--bg": "#ffffff", "--surface": "#f6f8fa", "--card": "#f6f8fa", "--card-hover": "#eaeef2",
-        "--text": "#1f2328", "--text-muted": "#59636e", "--accent": "#0969da", "--accent-dim": "#c2daf6",
-        "--acid": "#0969da", "--on-acid": "#ffffff", "--border": "#d0d7de", "--border-strong": "#1f2328",
-        "--shadow": "#1f2328", "--grid": "rgba(31,35,40,0.045)", "--pass": "#1a7f37", "--fail": "#d1242f",
-        "--running": "#8250df", "--warn": "#986600", "--pass-bg": "rgba(26,127,55,0.12)", "--fail-bg": "rgba(209,36,47,0.1)",
-        "--skip": "#59636e", "--skip-bg": "rgba(89,99,110,0.15)", "--on-status": "#ffffff", "--pop": "#0969da",
-        "--brand-2": "#d1242f",
-    }},
-}
-
-
-def theme_css():
-    """One `:root[data-theme=<id>]` block per extra theme (not dark/light,
-    which live in SHARED_CSS)."""
-    out = []
-    for key, theme in THEMES.items():
-        if "vars" not in theme:
-            continue
-        body = "\n".join(f"    {name}: {value};" for name, value in theme["vars"].items())
-        # color-scheme themes the native parts (dropdown lists, scrollbars).
-        out.append(f'/* {theme["label"]} */\n:root[data-theme="{key}"] {{\n'
-                   f'    color-scheme: {theme["mode"]};\n{body}\n}}')
-    return "\n".join(out) + "\n"
-
-
-THEMES_CSS = theme_css()
-
+# ─── Theme: THEMES, SHARED_CSS, SETTINGS_CSS and SHARED_JS live in ui_assets.py ───
 
 def saved_theme():
     """The saved theme id, falling back to dark for a missing/unknown value."""
     theme = load_config().get("theme", "dark")
     return theme if theme in THEMES else "dark"
-
-
-def theme_info(theme):
-    """GET/POST /api/theme answer: the theme plus its mode, pair and the list
-    the Settings dropdown renders."""
-    return {"theme": theme, "mode": THEMES[theme]["mode"], "pair": THEMES[theme]["pair"],
-            "themes": [{"id": k, "label": v["label"], "mode": v["mode"]} for k, v in THEMES.items()]}
-
-
-SHARED_CSS = r"""
-/* Palette shared with the MonkeyTester website: ink, bone and orange.
-   Dark is the default; light (Settings → Configuration) is the bone-paper version.
-   --accent is the text-safe accent; --acid is the fill colour, with --on-acid
-   as the text drawn on it. PASS keeps its own green so it never reads as
-   "accent". */
-:root {
-    color-scheme: dark;
-    --bg: #060606;
-    --surface: #0e0e0e;
-    --card: #161616;
-    --card-hover: #1f1f1f;
-    --accent: #ff6a00;
-    --accent-dim: #2a1400;
-    --acid: #ff6a00;
-    --on-acid: #060606;
-    --text: #efece4;
-    --text-muted: #a5a298;
-    --border: #2e2e2e;
-    --border-strong: #efece4;
-    --shadow: #efece4;
-    --grid: rgba(239,236,228,0.035);
-    --pass: #3fb950;
-    --pass-bg: rgba(63,185,80,0.15);
-    --fail: #ff1f4f;
-    --fail-bg: rgba(255,31,79,0.15);
-    --skip: #a5a298;
-    --skip-bg: rgba(165,162,152,0.15);
-    --running: #60a5fa;
-    --warn: #ffd400;
-    --on-status: #060606;
-    --pop: #ff6a00;
-    --brand-2: #ff1f4f;
-}
-/* Light theme (opt-in via Settings → Appearance → Theme) */
-:root[data-theme="light"] {
-    color-scheme: light;
-    --bg: #efece4;
-    --surface: #f7f5ef;
-    --card: #e4e0d5;
-    --card-hover: #d9d4c7;
-    --accent: #9a3d00;
-    --accent-dim: #ffd9bf;
-    --acid: #ff6a00;
-    --on-acid: #0b0b0b;
-    --text: #0b0b0b;
-    --text-muted: #5c5950;
-    --border: #c9c4b6;
-    --border-strong: #0b0b0b;
-    --shadow: #0b0b0b;
-    --grid: rgba(11,11,11,0.045);
-    --pass: #136c2e;
-    --pass-bg: rgba(19,108,46,0.12);
-    --fail: #b3083a;
-    --fail-bg: rgba(179,8,58,0.1);
-    --skip: #5c5950;
-    --skip-bg: rgba(92,89,80,0.15);
-    --running: #1d5fd6;
-    --warn: #7a5e00;
-    --on-status: #ffffff;
-    --pop: #ff6a00;
-    --brand-2: #b3083a;
-}
-* { margin: 0; padding: 0; box-sizing: border-box; }
-body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; background: var(--bg); color: var(--text); }
-.container { max-width: 1600px; margin: 0 auto; padding: 20px 24px; }
-.site-header { padding: 16px 0; border-bottom: 1px solid var(--border); margin-bottom: 16px; display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
-h1 { font-size: 1.3rem; font-weight: 600; background: linear-gradient(135deg, var(--accent), var(--brand-2)); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
-.site-brand { flex-shrink: 0; }
-.site-brand a { color: inherit; text-decoration: none; }
-:root { --nav-width: 220px; }
-:root[data-nav-collapsed="true"] { --nav-width: 60px; }
-body:has(#site-nav) { padding-left: var(--nav-width); }
-.site-nav { position: fixed; inset: 0 auto 0 0; z-index: 100; width: var(--nav-width); display: flex; flex-direction: column; gap: 4px; padding: 12px 10px; background: var(--surface); border-right: 1px solid var(--border); }
-.site-nav-spacer { flex: 1; }
-.site-nav-link { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 40px; padding: 8px 10px; background: none; border: 0; border-radius: 6px; color: var(--text-muted); font: inherit; font-size: 0.85rem; text-align: left; text-decoration: none; white-space: nowrap; cursor: pointer; transition: background 0.15s, color 0.15s; }
-.site-nav-link:hover { background: var(--card); color: var(--text); }
-.site-nav-link:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.site-nav-link[aria-current="page"], .site-nav-link.has-current { background: var(--card); color: var(--accent); font-weight: 500; }
-.site-nav-icon { width: 20px; height: 20px; flex-shrink: 0; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-.site-nav-label { overflow: hidden; text-overflow: ellipsis; }
-:root[data-nav-collapsed="true"] .site-nav > * > .site-nav-label,
-:root[data-nav-collapsed="true"] .site-nav-settings > a > .site-nav-label { display: none; }
-.site-nav-settings { position: relative; }
-/* Submenu: a flyout to the right of the sidebar on hover or keyboard focus. */
-.site-nav-submenu { display: none; flex-direction: column; gap: 2px; position: absolute; left: calc(100% + 10px); bottom: 0; min-width: 190px; padding: 6px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,0.35); }
-.site-nav-settings:hover .site-nav-submenu, .site-nav-settings:focus-within .site-nav-submenu { display: flex; }
-/* Touch screens can't hover, so keep it open on its own pages to reach Device Config. */
-@media (hover: none) { .site-nav-settings.in-section .site-nav-submenu { display: flex; } }
-/* Invisible bridge so the pointer can cross the gap without closing the flyout. */
-.site-nav-submenu::before { content: ''; position: absolute; top: 0; bottom: 0; left: -12px; width: 12px; }
-/* Selecting an item collapses the flyout (data-submenu-dismissed is set by
-   the nav JS on click and persists across pages until the pointer re-enters
-   the Settings block or Settings itself is clicked again). */
-:root[data-submenu-dismissed="true"] .site-nav-settings .site-nav-submenu { display: none; }
-/* In-view back button (MT_NATIVE_BACK pages only): a floating arrow just
-   right of the menu column, at the top-left of the page content itself.
-   On the home page there is nothing to go back to, so it renders greyed
-   out and disabled instead of being hidden. */
-.mt-back-btn { position: fixed; top: 12px; left: calc(var(--nav-width) + 14px); z-index: 101; width: 36px; height: 36px; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: var(--surface); border: 1px solid var(--border); box-shadow: 0 4px 12px rgba(0,0,0,0.3); color: var(--text-muted); cursor: pointer; transition: background 0.15s, color 0.15s; }
-.mt-back-btn:hover { background: var(--card); color: var(--text); }
-.mt-back-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.mt-back-btn svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-.mt-back-btn[disabled] { opacity: 0.45; cursor: default; box-shadow: none; }
-.mt-back-btn[disabled]:hover { background: var(--surface); color: var(--text-muted); }
-body:has(#mt-back-btn) .site-brand { margin-left: 50px; }
-.header-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.page-title { margin-bottom: 16px; font-size: 1.1rem; font-weight: 600; }
-.breadcrumb { font-size: 0.85rem; margin: 0 0 16px; }
-.breadcrumb span { cursor: pointer; color: var(--accent); }
-.breadcrumb span:hover { text-decoration: underline; }
-.breadcrumb .sep { color: var(--text-muted); margin: 0 6px; }
-@media (max-width: 700px) {
-    /* Small screens always get the icon rail, so content keeps its width. */
-    :root { --nav-width: 60px; }
-    .site-nav > * > .site-nav-label, .site-nav-settings > a > .site-nav-label { display: none; }
-    #site-nav-toggle { display: none; }
-    .header-actions { margin-left: 0; }
-}
-
-/* Run list (index.html) */
-.run-list { display: flex; flex-direction: column; gap: 6px; }
-.run-item { background: var(--surface); padding: 12px 16px; border-radius: 8px; cursor: pointer; display: flex; justify-content: space-between; align-items: center; border: 1px solid var(--border); transition: border-color 0.15s; }
-.run-item:hover { border-color: var(--accent); }
-.run-info { display: flex; flex-direction: column; gap: 2px; }
-.run-id { font-weight: 600; font-size: 0.95rem; }
-.run-date { font-size: 0.75rem; color: var(--text-muted); white-space: nowrap; }
-.run-sub { display: flex; align-items: center; gap: 8px; }
-.run-branch { font-size: 0.75rem; color: var(--accent); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; }
-.run-badge { flex-shrink: 0; }
-
-/* Metadata & stats */
-.run-meta-bar { background: var(--surface); padding: 10px 16px; border-radius: 8px; margin-bottom: 12px; display: flex; gap: 20px; flex-wrap: wrap; border: 1px solid var(--border); align-items: center; }
-.run-meta-item { font-size: 0.8rem; color: var(--text-muted); }
-.run-meta-item b { color: var(--accent); }
-
-/* Shared secondary button (header actions, logs, etc.) */
-.btn-secondary { background: var(--surface); border: 1px solid var(--border); color: var(--text); padding: 4px 8px; border-radius: 4px; font-size: 0.8rem; cursor: pointer; }
-.btn-secondary:hover { background: var(--card); }
-
-.stats-bar { display: flex; gap: 10px; margin-bottom: 14px; flex-wrap: wrap; }
-.stat-item { background: var(--surface); padding: 6px 14px; border-radius: 6px; font-size: 0.85rem; border: 1px solid var(--border); }
-.stat-item .count { font-weight: 700; }
-.stat-item.pass .count { color: var(--pass); }
-.stat-item.fail .count { color: var(--fail); }
-.stat-item.total .count { color: var(--accent); }
-
-/* Test panel layout */
-.tests-panel { min-width: 0; }
-.run-summary { grid-column: 1 / -1; }
-
-/* Logs page */
-.logs-full { margin-top: 8px; }
-.logs-content {
-    background: var(--surface); color: var(--text); font-family: var(--mono);
-    font-size: 0.72rem; padding: 12px; border-radius: 8px;
-    max-height: 80vh; overflow-y: auto; border: 1px solid var(--border);
-    margin-top: 8px; width: 100%; white-space: pre-wrap; word-break: break-all;
-}
-
-.tests-main { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; min-height: 60vh; }
-
-/* Video panel (inside tests-main, right column) */
-.video-panel { align-self: start; position: sticky; top: 20px; }
-.video-section { margin-top: 16px; display: block; }
-.video-container { background: #000; border-radius: 10px; overflow: hidden; border: 1px solid var(--border); display: block; width: 100%; }
-/* Standard 16:8 video box: every recording renders at one fixed height and
-   width = 2 x height; the black background letterboxes sources of any aspect. */
-.video-container video { width: 100%; aspect-ratio: 16 / 8; height: auto; display: block; background: #000; }
-
-.test-body-layout { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
-.test-content { min-width: 0; }
-
-/* Test cases list */
-.tests-list { display: flex; flex-direction: column; gap: 12px; }
-.test-case { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; overflow: visible; }
-.test-case-header { display: flex; justify-content: space-between; align-items: center; padding: 12px 16px; background: var(--card); border-bottom: 1px solid var(--border); }
-.test-case-name { font-weight: 600; font-size: 0.95rem; }
-.badge { display: inline-block; padding: 3px 10px; border-radius: 20px; font-size: 0.7rem; font-weight: 700; letter-spacing: 0.5px; }
-.badge.pass { background: var(--pass-bg); color: var(--pass); border: 1px solid color-mix(in srgb, var(--pass) 30%, transparent); }
-.badge.fail { background: var(--fail-bg); color: var(--fail); border: 1px solid color-mix(in srgb, var(--fail) 30%, transparent); }
-.badge.skip { background: var(--skip-bg); color: var(--skip); border: 1px solid color-mix(in srgb, var(--skip) 30%, transparent); }
-.badge.running {
-    background: color-mix(in srgb, var(--running) 20%, transparent);
-    color: var(--running);
-    border: 1px solid color-mix(in srgb, var(--running) 50%, transparent);
-    animation: pulse-running 1.5s ease-in-out infinite;
-}
-@keyframes pulse-running {
-    0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--running) 30%, transparent); }
-    50% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--running) 10%, transparent); }
-}
-.badge.error { background: var(--fail-bg); color: var(--fail); border: 1px solid color-mix(in srgb, var(--fail) 30%, transparent); }
-.badge.unknown { background: color-mix(in srgb, var(--skip) 15%, transparent); color: var(--text-muted); border: 1px solid var(--border); }
-.badge.cancelled { background: color-mix(in srgb, var(--skip) 15%, transparent); color: var(--text-muted); border: 1px dashed var(--border); }
-.badge.unavailable { background: color-mix(in srgb, var(--warn) 15%, transparent); color: var(--warn); border: 1px dashed color-mix(in srgb, var(--warn) 50%, transparent); }
-.setup-log-btn { display: inline-block; margin-top: 8px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 6px; color: var(--accent); text-decoration: none; font-size: 0.85em; }
-.setup-log-btn:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }
-.badge.recording { background: color-mix(in srgb, var(--warn) 15%, transparent); color: var(--warn); border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent); }
-.snapshot-recording { color: var(--warn); font-weight: 600; }
-.snapshot-result { margin-top: 6px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; }
-.snapshot-result.match { border-color: color-mix(in srgb, var(--pass) 40%, transparent); }
-.snapshot-result.mismatch, .snapshot-result.missing, .snapshot-result.error { border-color: color-mix(in srgb, var(--fail) 50%, transparent); }
-.snapshot-result.recorded { border-color: color-mix(in srgb, var(--warn) 50%, transparent); }
-.snapshot-head { display: flex; gap: 8px; align-items: baseline; font-size: 0.8rem; }
-.snapshot-status { font-weight: 600; }
-.snapshot-result.match .snapshot-status { color: var(--pass); }
-.snapshot-result.mismatch .snapshot-status, .snapshot-result.missing .snapshot-status, .snapshot-result.error .snapshot-status { color: var(--fail); }
-.snapshot-result.recorded .snapshot-status { color: var(--warn); }
-.snapshot-class { font-family: monospace; color: var(--text-muted); }
-.snapshot-message { font-size: 0.75rem; color: var(--text-muted); margin-top: 2px; word-break: break-word; }
-.snapshot-panes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 6px; }
-.snapshot-pane { margin: 0; }
-.snapshot-pane figcaption { font-size: 0.7rem; color: var(--text-muted); margin-bottom: 2px; }
-.snapshot-pane img { width: 100%; border-radius: 4px; border: 1px solid var(--border); }
-.snapshot-none { font-size: 0.7rem; color: var(--text-muted); padding: 12px 0; text-align: center; border: 1px dashed var(--border); border-radius: 4px; }
-.step-layout { font-size: 0.75rem; margin-top: 2px; font-family: monospace; }
-.step-layout.ok { color: var(--pass); }
-.step-layout.bad { color: var(--fail); }
-
-.test-case-body { padding: 14px 16px; }
-
-/* Steps */
-.steps-section { margin-bottom: 12px; }
-.steps-section h3 { font-size: 0.75rem; font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 8px; }
-.steps-list { display: flex; flex-direction: column; gap: 2px; }
-.step-row { display: flex; align-items: flex-start; gap: 10px; padding: 6px 8px; border-radius: 4px; transition: background 0.1s; }
-.step-row:hover { background: var(--card); }
-.step-status { width: 8px; height: 8px; border-radius: 50%; margin-top: 5px; flex-shrink: 0; }
-.step-status.pass { background: var(--pass); }
-.step-status.fail { background: var(--fail); }
-.step-status.skipped { background: var(--skip); }
-.step-content { flex: 1; min-width: 0; }
-.step-command { font-weight: 600; color: var(--accent); font-size: 0.8rem; }
-.step-args { color: var(--text); font-size: 0.8rem; margin-top: 1px; }
-.step-block { color: var(--text); font-size: 0.75rem; margin: 2px 0 0 0; padding: 4px 8px; background: var(--card); border-left: 2px solid var(--border); white-space: pre-wrap; word-break: break-word; }
-.step-description { color: var(--text); font-size: 0.8rem; margin-top: 2px; }
-.step-reason { color: var(--fail); font-style: italic; font-size: 0.75rem; margin-top: 2px; }
-
-/* Test file view (Show test file) */
-.source-details { margin-top: 12px; }
-.source-details summary { cursor: pointer; color: var(--accent); font-size: 0.8rem; font-weight: 500; }
-.source-label { margin-top: 8px; color: var(--text-muted); font-size: 0.72rem; font-weight: 600; }
-.source-view { background: var(--bg); padding: 12px; border-radius: 6px; font-family: 'SF Mono', 'Fira Code', 'Consolas', monospace; font-size: 0.72rem; max-height: 300px; overflow: auto; margin-top: 4px; color: var(--text); border: 1px solid var(--border); line-height: 1.5; white-space: pre-wrap; }
-
-/* Loading */
-.loading { text-align: center; padding: 30px; color: var(--text-muted); font-size: 0.9rem; }
-
-/* DL button */
-.dl-btn { background: var(--surface); border: 1px solid var(--border); color: var(--text); padding: 5px 12px; border-radius: 6px; cursor: pointer; font-size: 0.75rem; margin-top: 8px; display: inline-flex; align-items: center; gap: 4px; text-decoration: none; transition: all 0.15s; }
-.dl-btn:hover { border-color: var(--accent); color: var(--accent); }
-
-/* Summary (logs.html) */
-.summary { background: var(--surface); padding: 16px; border-radius: 8px; margin-bottom: 20px; white-space: pre-wrap; font-family: monospace; font-size: 0.82rem; word-break: break-word; border: 1px solid var(--border); }
-
-/* Scrollbar */
-::-webkit-scrollbar { width: 8px; height: 8px; }
-::-webkit-scrollbar-track { background: var(--bg); }
-::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
-::-webkit-scrollbar-thumb:hover { background: var(--text-muted); }
-
-
-
-# ── Live stream page ──
-.nav a { color: var(--text-muted); text-decoration: none; padding: 4px 12px; border-radius: 6px; font-size: 0.85rem; transition: all 0.15s; }
-.nav a:hover, .nav a.active { color: var(--accent); background: var(--card); }
-
-.stream-layout { display: grid; grid-template-columns: 280px 1fr; gap: 16px; }
-.stream-controls { display: flex; flex-direction: column; gap: 12px; }
-.stream-controls label { font-size: 0.8rem; font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px; }
-.stream-controls select { background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 8px 12px; font-size: 0.9rem; width: 100%; cursor: pointer; }
-.stream-controls select:focus { outline: none; border-color: var(--accent); }
-.device-info { font-size: 0.75rem; color: var(--text-muted); padding: 8px 0; border-top: 1px solid var(--border); }
-.stream-status { display: flex; align-items: center; gap: 8px; font-size: 0.85rem; padding: 8px 0; }
-.status-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; background: var(--text-muted); }
-.status-dot.connected { background: var(--pass); box-shadow: 0 0 6px color-mix(in srgb, var(--pass) 40%, transparent); }
-.status-dot.disconnected { background: var(--fail); }
-
-.stream-viewport { display: flex; flex-direction: column; }
-.stream-player { position: relative; background: #000; border-radius: 10px; overflow: hidden; border: 1px solid var(--border); width: 100%; aspect-ratio: 16 / 9; display: flex; align-items: center; justify-content: center; }
-.stream-player video { width: 100%; height: auto; display: block; }
-.stream-overlay { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; background: rgba(0,0,0,0.7); color: var(--text-muted); font-size: 0.9rem; }
-.overlay-spinner { width: 32px; height: 32px; border: 3px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.8s linear infinite; }
-@keyframes spin { to { transform: rotate(360deg); } }
-.stream-device-port { display: flex; flex-direction: column; gap: 4px; padding: 8px 0; border-top: 1px solid var(--border); }
-.stream-device-port span { font-size: 0.8rem; color: var(--text); font-family: monospace; }
-.stream-zoom-controls { margin-top: 10px; align-self: center; display: flex; align-items: center; gap: 8px; background: var(--surface); border: 1px solid var(--border); border-radius: 20px; padding: 4px 10px; }
-.stream-zoom-controls button { background: var(--surface); border: 1px solid var(--border); color: var(--text); width: 24px; height: 24px; border-radius: 50%; cursor: pointer; font-size: 0.9rem; line-height: 1; display: flex; align-items: center; justify-content: center; padding: 0; }
-.stream-zoom-controls button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
-.stream-zoom-controls button:disabled { opacity: 0.4; cursor: default; }
-.stream-zoom-controls span { font-size: 0.75rem; color: var(--text-muted); min-width: 36px; text-align: center; }
-
-/* ── Brutalist layer: the MonkeyTester website's look ──
-   Fonts are served by the viewer from fonts/ (no external requests).
-   Corners are square everywhere; only spinners and the press-overlay
-   markers stay round. Raised things get hard offset shadows, never blur:
-   --pop is the orange accent in both themes. */
-@font-face { font-family: "Anton"; src: url(/fonts/anton.woff2) format("woff2"); font-display: swap; }
-@font-face { font-family: "Space Grotesk"; src: url(/fonts/space-grotesk.woff2) format("woff2"); font-weight: 300 700; font-display: swap; }
-@font-face { font-family: "JetBrains Mono"; src: url(/fonts/jetbrains-mono.woff2) format("woff2"); font-weight: 100 800; font-display: swap; }
-:root {
-    --display: "Anton", Impact, "Arial Narrow", sans-serif;
-    --sans: "Space Grotesk", system-ui, -apple-system, "Segoe UI", sans-serif;
-    --mono: "JetBrains Mono", ui-monospace, Menlo, monospace;
-}
-body {
-    font-family: var(--sans);
-    background-image: linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px);
-    background-size: 80px 80px;
-}
-::selection { background: var(--acid); color: var(--on-acid); }
-*, *::before, *::after, ::-webkit-scrollbar-thumb { border-radius: 0 !important; }
-.overlay-spinner, .live-stream-overlay .spinner, .press-tap, .press-tap::after,
-.press-swipe::before, .press-swipe::after { border-radius: 50% !important; }
-input, select, textarea, button { font-family: inherit; }
-::-webkit-scrollbar-thumb { background: var(--text-muted); }
-::-webkit-scrollbar-thumb:hover { background: var(--text); }
-code, pre, kbd, samp, .logs-content, .source-view, .summary, .snapshot-class, .step-layout,
-.run-branch, .stream-device-port span, .step-block, .step-command { font-family: var(--mono); }
-
-/* Type */
-h1.site-brand { display: flex; align-items: center; gap: 10px; font-family: var(--display); font-weight: 400; font-size: 1.55rem; letter-spacing: 0.04em; text-transform: uppercase; background: none; -webkit-text-fill-color: currentColor; color: var(--text); }
-h1.site-brand::before { content: ""; width: 14px; height: 14px; flex-shrink: 0; background: var(--acid); box-shadow: 3px 3px 0 var(--shadow); }
-.page-title, .settings-section h3 { font-family: var(--display); font-weight: 400; letter-spacing: 0.03em; text-transform: uppercase; }
-.page-title { font-size: 1.7rem; }
-.settings-section h3 { font-size: 1.25rem; }
-.run-id, .test-case-name { font-weight: 700; }
-.site-nav-link, .badge, .btn-secondary, .dl-btn, .setup-log-btn, .steps-section h3, .stream-controls label,
-.settings-field label, .source-label, .snapshot-pane figcaption, .source-details summary {
-    font-family: var(--mono); text-transform: uppercase; letter-spacing: 0.08em;
-}
-.site-nav-link { font-size: 0.72rem; }
-.badge { font-size: 0.64rem; padding: 3px 8px; }
-/* Status badges are solid blocks, not tints, so they read at a glance. */
-.badge.pass { background: var(--pass); border-color: var(--pass); color: var(--on-status); }
-.badge.fail, .badge.error { background: var(--fail); border-color: var(--fail); color: var(--on-status); }
-.badge.running { background: var(--running); border-color: var(--running); color: var(--on-status); }
-.badge.unavailable, .badge.recording { background: var(--warn); border-color: var(--warn); color: var(--on-status); }
-.badge.pending { background: transparent; border: 1px solid var(--warn); color: var(--warn); }
-.badge.skip, .badge.unknown, .badge.cancelled { background: transparent; color: var(--text-muted); border: 1px dashed var(--text-muted); }
-@keyframes pulse-running { 0%, 100% { box-shadow: 0 0 0 0 var(--running); } 50% { box-shadow: 3px 3px 0 0 var(--running); } }
-input[type="checkbox"], input[type="radio"] { accent-color: var(--acid); }
-.dashboard-title { font-family: var(--display); font-weight: 400; font-size: 1.7rem; letter-spacing: 0.03em; text-transform: uppercase; }
-.chart-card { border-width: 2px; }
-.chart-card h3, .legend-item { font-family: var(--mono); text-transform: uppercase; letter-spacing: 0.08em; }
-
-/* Navigation */
-.site-header { border-bottom: 2px solid var(--border-strong); }
-.site-nav { border-right: 2px solid var(--border-strong); }
-.site-nav-link[aria-current="page"], .site-nav-link.has-current { background: var(--acid); color: var(--on-acid); font-weight: 700; }
-.site-nav-link:focus-visible { outline-color: var(--acid); }
-.site-nav-submenu { border: 2px solid var(--border-strong); box-shadow: 6px 6px 0 var(--pop); }
-.mt-back-btn { border: 2px solid var(--border-strong); box-shadow: 3px 3px 0 var(--pop); }
-.mt-back-btn[disabled] { box-shadow: none; }
-
-/* Surfaces */
-.run-item, .test-case, .run-meta-bar, .stat-item, .summary, .logs-content, .source-view { border-width: 2px; }
-.run-item { transition: border-color 0.12s, transform 0.12s, box-shadow 0.12s; }
-.run-item:hover { border-color: var(--border-strong); box-shadow: 5px 5px 0 var(--pop); transform: translate(-2px, -2px); }
-.test-case { box-shadow: 6px 6px 0 var(--border); }
-.test-case-header { border-bottom-width: 2px; }
-.video-container, .stream-player { border: 2px solid var(--border-strong); box-shadow: 6px 6px 0 var(--pop); }
-.stat-item.total .count { color: var(--text); }
-.run-meta-item b { color: var(--accent); }
-
-/* Buttons: secondary = ink outline that inverts; primary = acid fill + hard shadow */
-.btn-secondary, .dl-btn, .setup-log-btn { background: transparent; border: 2px solid var(--border-strong); color: var(--text); font-weight: 700; transition: background 0.12s, color 0.12s; }
-.btn-secondary:hover, .dl-btn:hover, .setup-log-btn:hover { background: var(--text); border-color: var(--text); color: var(--bg); }
-.btn-run, .settings-save-btn, .save-btn, .config-save-all button {
-    font-family: var(--mono); font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em;
-    box-shadow: 4px 4px 0 var(--shadow); transition: transform 0.12s, box-shadow 0.12s;
-}
-.btn-run:hover:not(:disabled), .settings-save-btn:hover:not(:disabled), .save-btn:hover:not(:disabled),
-.config-save-all button:hover:not(:disabled) { transform: translate(-2px, -2px); box-shadow: 6px 6px 0 var(--shadow); }
-.btn-run:disabled, .settings-save-btn:disabled, .save-btn:disabled, .config-save-all button:disabled { box-shadow: none; transform: none; }
-
-/* Inputs */
-.settings-field input, .settings-field select, .stream-controls select { border-width: 2px; }
-.settings-field input:focus, .settings-field select:focus, .stream-controls select:focus { border-color: var(--acid); box-shadow: 3px 3px 0 var(--pop); }
-
-@media (prefers-reduced-motion: reduce) {
-    .run-item, .btn-run, .settings-save-btn, .save-btn, .config-save-all button { transition: none; }
-    .run-item:hover, .btn-run:hover:not(:disabled), .settings-save-btn:hover:not(:disabled),
-    .save-btn:hover:not(:disabled), .config-save-all button:hover:not(:disabled) { transform: none; }
-}
-.mt-warning-banner { position: sticky; top: 0; z-index: 200; margin: 0 0 12px; padding: 10px 16px; background: color-mix(in srgb, var(--fail) 15%, var(--surface)); border: 1px solid var(--fail); color: var(--text); font-size: 0.85rem; }
-.mt-warning-banner a { color: var(--fail); font-weight: 600; }
-"""
-
-# Shared by the settings pages (config, plugins, run-status). Each page adds only its own section's CSS on top.
-SETTINGS_CSS = r"""
-.settings-section { margin-bottom: 28px; }
-.settings-section h3 { font-size: 0.95rem; font-weight: 600; margin-bottom: 12px; }
-.settings-field { margin-bottom: 16px; }
-.settings-field label { display: block; font-size: 0.8rem; color: var(--text-muted); margin-bottom: 4px; }
-.settings-field input, .settings-field select {
-    width: 100%;
-    max-width: 480px;
-    background: var(--card);
-    border: 1px solid var(--border);
-    color: var(--text);
-    padding: 8px 12px;
-    border-radius: 6px;
-    font-size: 0.9rem;
-}
-.settings-field input:focus, .settings-field select:focus { outline: none; border-color: var(--accent); }
-.settings-field input::placeholder { color: var(--text-muted); opacity: 0.6; }
-.settings-field .hint { font-size: 0.75rem; color: var(--text-muted); margin-top: 4px; }
-.settings-status { font-size: 0.75rem; min-height: 16px; margin-bottom: 12px; }
-.settings-status.saved { color: var(--pass); }
-.settings-status.error { color: var(--fail); }
-.settings-actions { display: flex; gap: 10px; align-items: center; margin-bottom: 20px; }
-.settings-actions button { padding: 8px 16px; }
-"""
-
-SHARED_JS = r"""
-const currentSort = 'newest';
-let videoSize = '100%';
-let authConfig = { signed_in: false, username: '', role: '', native_back: false, web_runs_disabled: false };
-
-// ── Who is signed in + viewer flags (from /api/auth/status) ──
-function fetchAuthStatus() {
-    return fetchJSON('/api/auth/status').then(function(cfg) {
-        authConfig = cfg;
-        renderDefaultPasswordBanner();
-        return cfg;
-    }).catch(function() {
-        authConfig = {};
-        return authConfig;
-    });
-}
-
-// The session ended (logout elsewhere, password reset, user deleted).
-function goToLogin() {
-    const here = window.location.pathname + window.location.search;
-    window.location.href = '/login' + (here && here !== '/' ? '?next=' + encodeURIComponent(here) : '');
-}
-
-function doLogout() {
-    fetch('/api/logout', { method: 'POST' }).finally(function() {
-        window.location.href = '/login';
-    });
-}
-
-// Admins only, while the seeded admin/admin password is still in use.
-function renderDefaultPasswordBanner() {
-    let el = document.getElementById('mt-default-password-banner');
-    if (!authConfig.default_password) {
-        if (el) el.remove();
-        return;
-    }
-    if (el) return;
-    el = document.createElement('div');
-    el.id = 'mt-default-password-banner';
-    el.className = 'mt-warning-banner';
-    el.setAttribute('role', 'alert');
-    el.innerHTML = 'This admin account still uses the default password <code>admin</code>. ' +
-        'Anyone on the network can sign in with it. <a href="/config#accountSection">Change it now</a>.';
-    document.body.insertBefore(el, document.body.firstChild);
-}
-
-// ── Theme (dark by default; other themes are picked in Settings) ──
-function applyTheme(theme) {
-    if (theme && theme !== 'dark') {
-        document.documentElement.setAttribute('data-theme', theme);
-    } else {
-        document.documentElement.removeAttribute('data-theme');
-    }
-}
-// serve_page already stamps the saved theme on <html> before first paint.
-// Don't re-apply a per-browser copy here: a browser whose copy is missing or
-// stale stripped the light theme until /api/config answered (a dark flash on
-// every page switch). The server setting is the only source.
-Promise.resolve().then(() => fetchJSON('/api/config')).then(cfg => {
-    applyTheme(cfg.theme);
-}).catch(() => {});
-function setTheme(theme) {
-    theme = theme || 'dark';
-    applyTheme(theme);
-    fetch('/api/config', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({theme: theme})
-    }).catch(() => {});
-}
-
-// ── Shared navigation (left sidebar) ──
-const NAV_ICONS = {
-    dashboard: '<rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/>',
-    devices: '<rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/>',
-    upload: '<path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M4 20h16"/>',
-    settings: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9 7 7M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/>',
-    configuration: '<path d="M4 6h10M18 6h2M4 12h2M10 12h10M4 18h8M16 18h4"/><circle cx="16" cy="6" r="2"/><circle cx="8" cy="12" r="2"/><circle cx="14" cy="18" r="2"/>',
-    collapse: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>',
-    back: '<path d="M19 12H5"/><path d="m12 19-7-7 7-7"/>',
-    build: '<path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.4-.6-.6-2.4z"/>',
-    plugins: '<rect x="3" y="9" width="8" height="8" rx="1"/><rect x="13" y="5" width="8" height="8" rx="1"/><path d="M11 11h4"/>',
-    models: '<path d="M12 2 20 7 20 17 12 22 4 17 4 7Z"/><path d="M4 7 12 12 20 7M12 12v10"/>',
-    status: '<path d="M3 12h4l3-6 4 12 3-6h5"/>',
-    users: '<circle cx="9" cy="8" r="3"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6"/><circle cx="17" cy="9" r="2.5"/><path d="M16 14.2c2.8.4 5 2.8 5 5.8"/>',
-};
-const NAV_LINKS = [
-    { href: '/dashboard', label: 'Dashboard', icon: 'dashboard', paths: ['/', '/dashboard', '/test', '/test-b', '/logs', '/player'] },
-    { href: '/stream', label: 'Devices', icon: 'devices', paths: ['/stream'] },
-    { href: '/build', label: 'Build & Test', icon: 'build', paths: ['/build'], startsRun: true },
-];
-// The Settings sidebar opens its first entry.
-const NAV_SETTINGS_LINKS = [
-    { href: '/config', label: 'Configuration', icon: 'configuration', paths: ['/config'] },
-    { href: '/plugins', label: 'Plugins', icon: 'plugins', paths: ['/plugins'] },
-    { href: '/run-status', label: 'Run Status', icon: 'status', paths: ['/run-status'] },
-    // Admins only (the server answers 403 to everyone else).
-    { href: '/users', label: 'Users', icon: 'users', paths: ['/users'], adminOnly: true },
-];
-
-function navIcon(name) {
-    return '<svg class="site-nav-icon" viewBox="0 0 24 24" aria-hidden="true">' + NAV_ICONS[name] + '</svg>';
-}
-function navLabel(label) {
-    return '<span class="site-nav-label">' + escapeHtml(label) + '</span>';
-}
-function navLink(link, path) {
-    return '<a class="site-nav-link"' + (link.paths.includes(path) ? ' aria-current="page"' : '') +
-        ' href="' + link.href + '" title="' + escapeHtml(link.label) + '" aria-label="' + escapeHtml(link.label) + '">' +
-        navIcon(link.icon) + navLabel(link.label) + '</a>';
-}
-
-function isNavCollapsed() {
-    try { return localStorage.getItem('mt-nav-collapsed') === 'true'; } catch (e) { return false; }
-}
-function applyNavCollapsed(collapsed) {
-    if (collapsed) document.documentElement.setAttribute('data-nav-collapsed', 'true');
-    else document.documentElement.removeAttribute('data-nav-collapsed');
-}
-// Apply as early as possible so the page doesn't shift once the nav renders.
-applyNavCollapsed(isNavCollapsed());
-
-// The Settings flyout collapses once one of its items is clicked: the flag
-// lives in localStorage so it survives the navigation to the settings page,
-// and it is cleared when the pointer re-enters the Settings block (mouseenter),
-// when keyboard focus enters it (focusin + :focus-visible), or when the
-// Settings entry itself is clicked again.
-function isSubmenuDismissed() {
-    try { return localStorage.getItem('mt-submenu-dismissed') === 'true'; } catch (e) { return false; }
-}
-function setSubmenuDismissed(dismissed) {
-    try { localStorage.setItem('mt-submenu-dismissed', dismissed ? 'true' : 'false'); } catch (e) {}
-    if (dismissed) document.documentElement.setAttribute('data-submenu-dismissed', 'true');
-    else document.documentElement.removeAttribute('data-submenu-dismissed');
-}
-// Apply on load so the flyout is already closed on the page we navigated to.
-setSubmenuDismissed(isSubmenuDismissed());
-
-function toggleNavCollapsed() {
-    const collapsed = !isNavCollapsed();
-    try { localStorage.setItem('mt-nav-collapsed', String(collapsed)); } catch (e) {}
-    applyNavCollapsed(collapsed);
-    renderNav();
-}
-
-// Flyout dismiss listeners are attached to the nav element only once per page
-// (renderNav runs twice: the basic pass and the post-auth-status pass).
-let navWired = false;
-
-function renderNav() {
-    const navEl = document.getElementById('site-nav');
-    if (!navEl) return;
-    const path = window.location.pathname;
-    const collapsed = isNavCollapsed();
-    const toggleLabel = collapsed ? 'Show labels' : 'Hide labels';
-    const inSettings = NAV_SETTINGS_LINKS.some(l => l.paths.includes(path));
-    // No back entry here: native-back pages get the floating in-view back
-    // arrow instead (renderBackButton, below).
-    navEl.innerHTML =
-        NAV_LINKS.filter(l => !(l.startsRun && authConfig.web_runs_disabled))
-            .map(l => navLink(l, path)).join('') +
-        '<div class="site-nav-spacer"></div>' +
-        '<button type="button" class="site-nav-link" id="site-nav-toggle" onclick="toggleNavCollapsed()" title="' + toggleLabel + '" aria-label="' + toggleLabel + '" aria-pressed="' + collapsed + '">' +
-            navIcon('collapse') + navLabel(toggleLabel) + '</button>' +
-        '<div class="site-nav-settings' + (inSettings ? ' in-section' : '') + '">' +
-            '<a class="site-nav-link' + (inSettings ? ' has-current' : '') + '" href="' + NAV_SETTINGS_LINKS[0].href + '" title="Settings" aria-label="Settings">' +
-                navIcon('settings') + navLabel('Settings') + '</a>' +
-            '<div class="site-nav-submenu">' +
-                NAV_SETTINGS_LINKS.filter(l => !l.adminOnly || authConfig.role === 'admin')
-                    .map(l => navLink(l, path)).join('') +
-            '</div>' +
-        '</div>';
-    // The click handler lives on the persistent nav element (attached once,
-    // renderNav runs twice per page); the mouseenter listener must be re-attached
-    // after every render because innerHTML replaces the settings div itself.
-    if (!navWired) {
-        navWired = true;
-        navEl.addEventListener('click', (event) => {
-            if (event.target.closest('.site-nav-submenu')) {
-                // The user picked an item: collapse the flyout, on this page
-                // and across the navigation to the settings page.
-                setSubmenuDismissed(true);
-            } else if (event.target.closest('.site-nav-settings > a')) {
-                // The Settings entry itself was clicked: reopen for the next pick.
-                setSubmenuDismissed(false);
-            }
-        });
-    }
-    const settingsEl = navEl.querySelector('.site-nav-settings');
-    settingsEl.addEventListener('mouseenter', () => setSubmenuDismissed(false));
-    // Keyboard: Enter on a link IS a click, so a keyboard pick also dismisses.
-    // Tabbing back into the block (keyboard focus = :focus-visible) reopens it,
-    // otherwise the override would hide it from keyboard users for good.
-    settingsEl.addEventListener('focusin', (event) => {
-        if (event.target.matches(':focus-visible')) setSubmenuDismissed(false);
-    });
-    if (typeof onNavReady === 'function') onNavReady();
-}
-
-// ── In-view back button (MT_NATIVE_BACK only) ──
-// A floating arrow just right of the menu column, at the top-left of the
-// page content itself — NOT inside the nav. The element is persistent
-// (created once per page, reused by the second renderNav pass once the
-// native_back flag is known). On the home page there is nothing to go
-// back to, so the arrow renders greyed out and disabled rather than
-// hidden, and its click handler stays inert.
-function renderBackButton() {
-    const path = window.location.pathname;
-    if (!authConfig.native_back) {
-        const stale = document.getElementById('mt-back-btn');
-        if (stale) stale.remove();
-        return;
-    }
-    const onHome = path === '/' || path === '/dashboard';
-    let btn = document.getElementById('mt-back-btn');
-    if (!btn) {
-        btn = document.createElement('button');
-        btn.id = 'mt-back-btn';
-        btn.className = 'mt-back-btn';
-        btn.type = 'button';
-        btn.setAttribute('title', 'Back');
-        btn.setAttribute('aria-label', 'Back');
-        document.body.appendChild(btn);
-    }
-    btn.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true">' + NAV_ICONS.back + '</svg>';
-    if (onHome) btn.setAttribute('disabled', '');
-    else btn.removeAttribute('disabled');
-    btn.__vtEnabled = !onHome;
-    if (!btn.__vtWired) {
-        btn.__vtWired = true;
-        btn.addEventListener('click', function() { if (btn.__vtEnabled) history.back(); });
-    }
-}
-
-// Auto-detect current page and mark the matching nav link as active.
-// renderNav() runs immediately for the basic nav; it runs again once
-// fetchAuthStatus() resolves so the native_back flag is known (the back
-// button needs it too, so renderBackButton() runs in both passes).
-document.addEventListener('DOMContentLoaded', () => {
-    renderNav();
-    renderBackButton();
-    fetchAuthStatus().then(() => { renderNav(); renderBackButton(); });
-});
-
-// Load saved config. Wrapped in Promise.resolve().then(...) so that even a
-// *synchronous* throw from fetchJSON/fetch (not just a rejected request)
-// becomes a rejection here instead of an uncaught exception that would abort
-// the rest of this script — including each page's own DOMContentLoaded logic.
-Promise.resolve().then(() => fetchJSON('/api/config')).then(cfg => {
-    if (cfg.video_size) {
-        videoSize = cfg.video_size;
-        applyVideoSize(videoSize);
-    }
-}).catch(() => {});
-
-function applyVideoSize(size) {
-    videoSize = size;
-    document.querySelectorAll('.video-size-btn').forEach(btn => {
-        btn.classList.toggle('active', btn.textContent === size);
-    });
-    const vp = document.querySelector('.video-panel');
-    if (!vp) return;
-    const vw = size.replace('%', 'vw');
-    vp.style.width = vw;
-    vp.style.maxWidth = vw;
-    vp.querySelectorAll('.video-container').forEach(container => {
-        container.style.width = '100%';
-        container.style.maxWidth = '100%';
-    });
-}
-
-function setVideoSize(size) {
-    applyVideoSize(size);
-    fetch('/api/config', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({video_size: size})
-    }).catch(() => {});
-}
-
-function fetchJSON(url) {
-    return fetch(url).then(r => {
-        if (r.status === 401) { goToLogin(); throw new Error('Signed out'); }
-        return r.json();
-    });
-}
-// Calls onChange with {devices, error} now and whenever the controller's list changes.
-function watchDevices(onChange) {
-  const source = new EventSource('/api/devices/events');
-  source.addEventListener('devices', e => onChange(JSON.parse(e.data)));
-  source.onerror = () => onChange({devices: [], error: 'Lost the connection to the viewer.'});
-}
-function fetchText(url) { return fetch(url).then(r => r.text()); }
-function escapeHtml(s) { const d = document.createElement('div'); d.textContent = s; return d.innerHTML; }
-function formatSize(bytes) {
-    if (bytes < 1024) return bytes + ' B';
-    if (bytes < 1048576) return (bytes/1024).toFixed(1) + ' KB';
-    return (bytes/1048576).toFixed(1) + ' MB';
-}
-"""
 
 
 if __name__ == "__main__":

@@ -113,10 +113,10 @@ All of these need a session (writes: plus a same-site `Origin`/`Referer`). `GET`
 
 | Method | Route | Description |
 |--------|-------|-------------|
-| GET | `/api/config` | Load config (`{"video_size": "100%"}`) |
-| POST | `/api/config` | Update config (merges into existing); a `test_variables` key is validated as a `{NAME: value}` map of strings (400 with the reason otherwise) |
+| GET | `/api/config` | Load config (`{"video_size": "100%"}`). Tokens are left out: no `visual_api_key`, no `token` in `plugins` entries (`public_config`) |
+| POST | `/api/config` | Update config (merges into existing); a `test_variables` key is validated as a `{NAME: value}` map of strings (400 with the reason otherwise). Keys a dedicated route owns are refused with 400 naming that route, nothing saved (`CONFIG_ROUTE_OWNED_KEYS`: `visual_api_key`, `visual_plugin_url`, `visual_plugin`, `plugins` → `/api/config/plugins` / `/api/config/visual-model`; `controller_url` → `/api/config/controller`). The answer is the merged config without tokens, like GET |
 | GET | `/api/config/devices` | Load device names from `Conf/device_names.json` as `{device id: name}` |
-| POST | `/api/config/devices` | Save device names. Body: `{device id: name}` |
+| POST | `/api/config/devices` | Save device names. Body: `{device id: name}`; every name a string of at most 200 characters (`DEVICE_NAME_MAX`), else 400 and nothing saved. Written atomically; the loader skips non-string names |
 | GET | `/api/stream-device/<run>?device=<device_id>` | How to show the run's device live: `{status: "mapped", device: {path, name}}` for Android (`/stream/<path>`), `{status: "ios", serial, label}` for iOS (poll `/api/frame/<serial>`), or `{status: "unavailable", reason}` when it isn't connected. |
 
 ### API — Dashboard
@@ -306,7 +306,7 @@ Login is always required (`viewer_auth.py`; gate: `TestViewerHandler._authorize`
 | Route | Description |
 |-------|-------------|
 | GET `/static/<run>/<path>` | Serve screenshots, videos, JSON from a run directory |
-| GET `/convert-video/<run>/<video>` | Convert Android MP4 to WebM (VP9+Opus) via ffmpeg for browser compatibility |
+| GET `/convert-video/<run>/<video>` | Convert Android MP4 to WebM (VP9+Opus) via ffmpeg for browser compatibility. Cached in `Run/.cache/`; ffmpeg writes a `.part` temp file renamed in only on success, so a failed/timed-out conversion answers 500 and is retried next time, never served |
 | GET `/fonts/<name>.woff2` | The theme's self-hosted web fonts from `fonts/` (Anton, Space Grotesk, JetBrains Mono; SIL OFL). Only bare `*.woff2` names that exist there are served (`font/woff2`, cached a day); anything else 404s |
 
 `/static/` and `/convert-video/` serve only inside a `run_N` directory: the path goes through `security_utils.safe_join` (realpath + commonpath), so `..`, absolute parts, NUL, backslashes and symlinks pointing out of the run are 400/404.
@@ -318,7 +318,7 @@ Login is always required (`viewer_auth.py`; gate: `TestViewerHandler._authorize`
 - `/api/run-test` argv: `device` ids (`specific` mode), `branch`, `ios_bundle_id`, `case` are allowlisted (400 otherwise, none can start with `-`); `commit` is hex-only and the commit message reaches the runner only through the `MT_COMMIT_MESSAGE` env, never argv; uploaded app names go through `safe_filename`; staged files through `safe_join`. Outgoing `urllib` calls accept only http(s) (`sec.check_http_url` / `req.type`). `Run/config.json` is always written 0600 (`sec.write_private_json`). Details: `SECURITY.md` → Code hardening.
 
 ### Theme
-The viewer shares the MonkeyTester website's look. It's defined once in `SHARED_CSS`:
+The viewer shares the MonkeyTester website's look. It's defined once in `SHARED_CSS` (in `ui_assets.py`, with `THEMES`, `SETTINGS_CSS` and `SHARED_JS`; `app.py` re-exports them):
 - **Palette:** `:root` (dark, the default) and `:root[data-theme="light"]` (bone paper) set the variables, and every page colour goes through them. The accent is orange, not green, so it can't be mistaken for PASS. `--accent` is the text-safe accent: `#ff6a00` on dark, `#9a3d00` on light. `--acid` is the orange fill and `--on-acid` the text on it. `--pop` is the orange hard-shadow colour. `--pass` (green), `--fail` (crimson, kept well away from the orange accent), `--running` (blue) and `--warn` (yellow: `#ffd400` dark, `#7a5e00` light) are the status colours, with `--on-status` as the text on solid badges. Pages and the dashboard canvas (`themeColor()` in `index.html`) read these variables instead of hex values, and a test (`ThemeFontsTests`) keeps the old GitHub-dark hexes out of `SHARED_CSS`.
 - **Brutalist layer:** at the end of `SHARED_CSS`. It covers the fonts (`--display`, `--sans`, `--mono`), square corners everywhere (only the spinners and the press-overlay markers stay round), hard offset shadows instead of blurred ones, mono uppercase labels, solid status badges, and orange primary buttons (`.btn-run`, `.settings-save-btn`, `.save-btn`, `.config-save-all button`).
 - **Light/dark source:** the saved config (`Run/config.json` `theme`) is the only source. `serve_page` puts `data-theme="light"` on `<html>` before first paint. `SHARED_JS` then only syncs from `/api/config`, and `setTheme()` saves through it. Don't add a per-browser copy (e.g. localStorage) that is applied on load: when that copy is missing or stale it strips the light theme until `/api/config` answers, and every page switch flashes dark (`ThemeFirstPaintTests`).
@@ -389,7 +389,12 @@ Variables: a bare `KEY=VALUE` step (no space before `=`) stores a value and ever
 ### Core Services
 | File | Purpose |
 |------|---------|
-| `app.py` | Web viewer (port 8089). Serves HTML/CSS/JS for test results and live stream. |
+| `app.py` | Web viewer (port 8089): `TestViewerHandler` routing plus the run, plugin and controller helpers (tests patch these at `app.<name>`). Serves HTML/CSS/JS for test results and live stream. Re-exports the names of the modules below, so `app.plan_test_upload`, `app.SHARED_CSS`, `app.validate_device_action` etc. keep working. |
+| `auth_routes.py` | `AuthRoutesMixin`, mixed into `TestViewerHandler`: the login gate `_authorize` (session, CSRF Origin/Referer, CI/API/runner tokens, a build's own upload), `_admin_required`, cookie helpers (`_session_cookie`, `_expired_cookie`), `PUBLIC_GET`/`PUBLIC_POST`/`API_PREFIXES`, and the routes needing only `viewer_auth`: `POST /api/login`, `/api/logout`, `/api/account/password`, `/api/users`, `/api/config/ci-token`, `/api/config/api-token`. Service-token routes stay in `app.py`. |
+| `run_upload.py` | `POST /api/run-test` input: `parse_multipart_form`, `plan_test_upload` / `_plan_payloads` / `_payload_rel_error` and the upload limits and patterns (`MAX_*_BYTES`, `SNAPSHOT_PATH_RE`, `CASE_NAME_RE`, `PAYLOAD_SEGMENT_RE`). Puts `mt-tests/scripts` on `sys.path` itself (for `case_order`). |
+| `device_actions.py` | Devices page remote control: `validate_device_action`, `DEVICE_ACTION_INT_KEYS`, `DEVICE_ACTION_MAX_*`, `DEVICE_ID_RE`. Pure. |
+| `ui_assets.py` | `THEMES`, `theme_css`/`THEMES_CSS`, `theme_info`, `SHARED_CSS`, `SETTINGS_CSS`, `SHARED_JS`. Pure data; `app.saved_theme()` reads the saved theme. |
+| `tests/test_audit_regressions.py` | Regression tests of the 2026-12 audit: `/api/config` never returns tokens and refuses route-owned keys; a torn/damaged `run_metadata.json` doesn't 500 the run list/dashboards and the runner writes metadata atomically; a failed WebM conversion isn't cached; non-string device names are refused and skipped. |
 | `builds.py` | Build & Test: projects (`build_config.json`) and build plugin registrations in the shared `config.json` `plugins` map (migration from `gitea_config.json`/`MT_BUILD_PLUGINS`), branch/case listing and build start through the project's plugin, build records and their stat, and Record test → Open PR (record_projects, write_tests_request/write_tests). |
 | `build_plugin_client.py` | HTTP client for build plugins (`BUILD_PLUGIN_API.md`): `BuildPluginClient` (health with contract check, config, check_repo, branches, cases, start_build, build, template), `health_entry`, `validate`, `public_config`, `parse_build_plugins`. |
 | `recorder.py` | Devices page → Record test: in-memory recordings per user + device (`start`/`active`/`get`/`append`/`stop`, `MAX_ACTIONS` 200, `IDLE_SECS` 30 min), `parse_commands` / `command_for` (AI plugin `/health` `commands`), `build_steps` (batch conversion; the AI call is injected as `describe`), `wait_seconds` / `wait_line`, `swipe_direction`, `clean_description`, `prompt_for`, `png_size`. Stdlib only. |
@@ -411,7 +416,8 @@ Variables: a bare `KEY=VALUE` step (no space before `=`) stores a value and ever
 | File | Purpose |
 |------|---------|
 | `mt-tests/scripts/run_on_device.py` | CLI: run tests on devices the Mobile Controller serves. Thin shim over `test_runner_core.py`. |
-| `mt-tests/scripts/test_runner_core.py` | Shared test engine: reads `.txt` test files, executes steps, runs vision model, writes results. |
+| `mt-tests/scripts/test_runner_core.py` | Shared test engine: reads `.txt` test files, executes steps, runs vision model, writes results. `run_metadata.json` and `pending_tests.json` are always written atomically (`_write_json_atomic`), so the viewer never reads a torn file. Re-exports `step_parser`'s names. |
+| `mt-tests/scripts/step_parser.py` | Test-file parsing: `parse_steps` (plugin steps + END blocks, `IF IOS:`/`IF ANDROID:`, `SYSTEM: WAIT`, `MOBILE:`, `@file:` anchoring, retired-step errors), `parse_instruction_options` / `instruction_device_lines` (INSTRUCTION.txt header), `MOBILE_ACTIONS`, `case_is_android_only`. `test_runner_core` sets `step_parser.AI_NAME_LOOKUP = ai_plugin_name`. |
 | `mt-tests/scripts/controller_client.py` | HTTP client for the Mobile Controller: click, input, swipe, screenshot, recording, install, keys (`keyevent(code)` → ok) and `mobile_action(name)` → `(ok, body)` for the controller's `home`/`back`/`recents`/`swipe-back` actions (the `MOBILE:` steps). |
 | `mt-tests/scripts/plugin_client.py` | HTTP client for device plugins (`PLUGIN_API.md`): `PluginClient` (health, devices, actions, `resolve_action` (exact, else the one case-insensitive match), `upload` (zip → `POST /uploads` → `upload:<id>`), jobs), `load_plugins_from_env()`, `plugins_status()`, `PARAM_SOURCES` / `DIFF_PLUGIN_STEPS` / `PLUGIN_REPOS`, and the MonkeyTester-Plugin-AI config calls (`ai_config`, `ai_save_config`, `ai_copilot_device_start/poll`, `ai_copilot_remove`, reduced to public shapes). `snapshots.py` / `layout.py` moved to MonkeyTester-Plugin-Diff (with their unit tests); `test_runner_core.record_mode()` replaces `snapshots.record_mode()`, and the device-config relay helpers (`device_config`, `validate_device_job`, `device_job_start`, `device_job_get`, `scrub_device_secrets`, `DEVICE_JOB_ACTIONS`). |
 | `mt-tests/scripts/apk_manifest.py` | Reads package and version from an APK's binary manifest (no aapt needed). |

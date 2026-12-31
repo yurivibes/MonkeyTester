@@ -73,6 +73,18 @@ build system needs only a plugin that implements the same contract.
 
 **Responsibility:** Web UI, test result viewer, API endpoints, device proxies.
 
+`app.py` keeps the routing (`TestViewerHandler`) and the run/plugin/controller helpers that
+tests patch at `app.<name>`. Cohesive, self-contained parts live in their own root modules,
+and `app.py` re-exports their names:
+
+| Module | Holds |
+|--------|-------|
+| `auth_routes.py` | `AuthRoutesMixin` (mixed into `TestViewerHandler`): the login gate `_authorize` (session, CSRF, CI/API/runner tokens, build upload), cookie helpers, `PUBLIC_GET`/`PUBLIC_POST`/`API_PREFIXES`, and the login, logout, own-password, users, CI-token and API-token routes |
+| `run_upload.py` | `parse_multipart_form` and `plan_test_upload` (+ payload/snapshot checks and the upload limits) for `POST /api/run-test` |
+| `device_actions.py` | `validate_device_action`, the remote-control allowlist and bounds, `DEVICE_ID_RE` |
+| `ui_assets.py` | `THEMES`, `theme_info`, `SHARED_CSS`, `THEMES_CSS`, `SETTINGS_CSS`, `SHARED_JS` |
+| `security_utils.py`, `viewer_auth.py`, `builds.py`, `build_plugin_client.py`, `run_requests.py`, `recorder.py` | as before (hardening helpers, accounts/tokens, Build & Test, integrations, Record test) |
+
 ```
 TestViewerHandler (HTTP request handler)
   ├─ GET: pages (index/dashboard, test, logs, player, stream, build, config, plugins, plugins/docs/<name>, run-status, users, login;
@@ -93,7 +105,7 @@ TestViewerHandler (HTTP request handler)
 ```
 
 ### Template System
-All HTML pages use `{{CSS}}` and `{{JS}}` placeholders replaced at serve time by `SHARED_CSS` and `SHARED_JS` constants defined in app.py.
+All HTML pages use `{{CSS}}` and `{{JS}}` placeholders replaced at serve time by `SHARED_CSS` and `SHARED_JS` constants defined in `ui_assets.py` (re-exported by app.py).
 
 ### Run Management
 - Scans `Run/` for run directories
@@ -102,7 +114,8 @@ All HTML pages use `{{CSS}}` and `{{JS}}` placeholders replaced at serve time by
 
 ### Web Video Conversion
 - `/convert-video/<run>/<video>` converts saved MP4s to WebM (VP9 + Opus)
-- Cache in `Run/.cache/`, keyed by MD5 of video path + mtime + size
+- Cache in `Run/.cache/`, keyed by MD5 of video path + mtime + size; ffmpeg writes a temp
+  `.part` file that is renamed in only on success, so a failed or timed-out conversion is never served
 
 ### Test Launching (/api/run-test)
 1. Hand-parse multipart/form-data (stdlib only)
@@ -136,7 +149,8 @@ JSON. The step posts a job, loops on `GET /jobs/<id>?wait=30` until the job is t
 prints the job's log into the console log, and passes only on `passed`. If the job isn't
 done 15 seconds after its timeout, the runner cancels it and fails the step.
 A plugin step may carry an inline block (indented lines up to `END`). The parser
-(`parse_steps` in `test_runner_core.py`, used for test files and `INSTRUCTION.txt`) keeps
+(`parse_steps` in `step_parser.py`, re-exported by `test_runner_core.py`; used for test files
+and `INSTRUCTION.txt`, whose header `parse_instruction_options` reads too) keeps
 the block on the step as `block`, so its lines are never parsed as steps; at run time the
 lines get `${VAR}` substitution and are sent joined with `\n` as the `script` param, and
 only to an action whose schema has `script`. A block without `END` or a stray `END` gives
@@ -286,6 +300,9 @@ reason appears as the error next to them.
 - Request values that reach the runner's argv (device ids, branch, iOS bundle id, case) are
   allowlisted; subprocesses use argv lists, no shell — except the `SCRIPT`/`DIAGNOSE` test steps,
   which run the test author's shell command by design. `Run/config.json` is written 0600.
+  `GET /api/config` leaves its tokens out, and `POST /api/config` refuses the keys a dedicated,
+  validating route owns (`visual_api_key`, `visual_plugin_url`, `visual_plugin`, `plugins`,
+  `controller_url`).
   See `SECURITY.md` ("Code hardening").
 - **Login is always required** (`viewer_auth.py`). Every page and API needs a session except
   `/login`, its fonts, `/health`, `/api/auth/status`, `POST /api/login`, `/api/logout`,
