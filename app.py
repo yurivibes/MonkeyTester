@@ -25,6 +25,10 @@ import viewer_auth as auth
 # Themes, shared CSS and JS (re-exported: tests and serve_page read them here).
 from ui_assets import (THEMES, THEMES_CSS, SETTINGS_CSS, SHARED_CSS,  # noqa: F401
                        SHARED_JS, theme_css, theme_info)
+# Remote-control input validation (re-exported: tests use app.validate_device_action).
+from device_actions import (DEVICE_ACTION_INT_KEYS, DEVICE_ACTION_MAX_COORD,  # noqa: F401
+                            DEVICE_ACTION_MAX_DURATION_MS, DEVICE_ACTION_MAX_TEXT, DEVICE_ID_RE,
+                            validate_device_action)
 # /api/run-test upload parsing and layout checks (re-exported: tests use app.plan_test_upload).
 from run_upload import (CASE_NAME_RE, MAX_APK_BYTES, MAX_BUILD_LOG_BYTES,  # noqa: F401
                         MAX_PAYLOAD_BYTES, MAX_PAYLOAD_FILES_PER_CASE, MAX_SNAPSHOT_BYTES,
@@ -285,61 +289,6 @@ def fetch_device_frame(device_id):
             return resp.read(), None
     except Exception as e:
         return None, f"controller frame fetch failed: {e}"
-
-
-DEVICE_ID_RE = re.compile(r"[0-9A-Za-z][0-9A-Za-z:._-]{3,}")
-
-# POST /api/device-action/<id> (stream.html remote control): the only
-# actions, keys and values the viewer forwards to the controller's
-# POST /devices/<id>/actions. Coordinates are device pixels.
-DEVICE_ACTION_MAX_COORD = 20000
-DEVICE_ACTION_MAX_DURATION_MS = 10000
-DEVICE_ACTION_MAX_TEXT = 500
-_COORD = (0, DEVICE_ACTION_MAX_COORD)
-_DURATION = (1, DEVICE_ACTION_MAX_DURATION_MS)
-# action -> ({required int key: (min, max)}, {optional int key: (min, max)})
-DEVICE_ACTION_INT_KEYS = {
-    "tap": ({"x": _COORD, "y": _COORD}, {}),
-    "swipe": ({"x1": _COORD, "y1": _COORD, "x2": _COORD, "y2": _COORD},
-              {"duration_ms": _DURATION}),
-    "long-press": ({"x": _COORD, "y": _COORD}, {"duration_ms": _DURATION}),
-    "text": ({}, {}),
-    # The Mobile Controller's system actions (the runner's MOBILE: steps); the
-    # controller does them per platform and refuses back/recents on iOS.
-    "home": ({}, {}),
-    "back": ({}, {}),
-    "recents": ({}, {}),
-    "swipe-back": ({}, {}),
-}
-
-
-def validate_device_action(data):
-    """The controller payload for a remote-control request, or raise
-    ValueError with a message for the page. Only allowlisted actions and
-    their known keys pass; ints are bounded, text is capped; every other
-    key in `data` is dropped."""
-    if not isinstance(data, dict):
-        raise ValueError("send a JSON object")
-    action = data.get("action")
-    if not isinstance(action, str) or action not in DEVICE_ACTION_INT_KEYS:
-        raise ValueError("action must be one of " + ", ".join(DEVICE_ACTION_INT_KEYS))
-    required, optional = DEVICE_ACTION_INT_KEYS[action]
-    payload: dict = {"action": action}
-    for key, (low, high) in [*((k, r) for k, r in required.items()),
-                             *((k, r) for k, r in optional.items() if data.get(k) is not None)]:
-        value = data.get(key)
-        # bool is an int subclass; a float like 10.0 is not an int either.
-        if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
-            raise ValueError(f"{key} must be an integer from {low} to {high}")
-        payload[key] = value
-    if action == "text":
-        text = data.get("text")
-        if not isinstance(text, str) or not text:
-            raise ValueError("text must be a non-empty string")
-        if len(text) > DEVICE_ACTION_MAX_TEXT:
-            raise ValueError(f"text is longer than {DEVICE_ACTION_MAX_TEXT} characters")
-        payload["text"] = text
-    return payload
 
 
 def fetch_device_screen(device_id):
